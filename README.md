@@ -315,6 +315,24 @@ docker compose exec -T analysis-worker crawler analysis-backfill
 
 DISCOVERY_ENABLED=true이면 Data scheduler가4개 HTTP 플랫폼의64개 키워드를30분마다 순환하고 검색 깊이를20~100개로 확대한다. 재시작 복구와 수집/AI 큐 backpressure를 적용한다. `crawler status`는 대기·진행·만료 lease·최신 실패·리뷰0건 원인을 JSON으로 출력한다. [운영 정책](docs/projects/review-data/specs/2026-10-09-discovery-operations.md)을 참고한다.
 
+### DB 백업과 복원 확인
+
+서버의 `review-data` 폴더에서 실행한다. 보관 위치는 기본값이 없어 둘 중 하나를 꼭 지정한다.
+
+```bash
+# 로컬 폴더(최신 BACKUP_KEEP개만 남김, 기본 7)
+BACKUP_DIR=/mnt/backup scripts/db-backup.sh
+# 서버 디스크에 남기지 않고 바로 업로드
+BACKUP_STREAM_CMD='gcloud storage cp - gs://<버킷>/{name}' scripts/db-backup.sh
+```
+
+백업은 `pg_dump` custom 형식이고, 로컬 폴더 방식은 `pg_restore --list`로 읽어 본 뒤에만 남긴다. 마지막 줄에 `status=ok mode=… name=… bytes=… sha256=…`을 남긴다.
+
+복원 확인은 DB 크기(약 26GB) 이상의 빈 디스크가 있는 다른 머신에서 한다. 임시 Postgres 컨테이너에 복원하고 마이그레이션 버전과 주요 테이블 행 수를 출력한 뒤 컨테이너를 지운다.
+
+```bash
+EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh review_data-<UTC시각>.dump
+```
 ### 장애 점검
 
 `crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
