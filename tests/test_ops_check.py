@@ -67,3 +67,72 @@ def test_backup_age_reads_newest_backup_name(tmp_path):
     ):
         (tmp_path / name).write_text("x")
     assert backup_age_seconds(tmp_path, now) == 6 * 3600
+
+
+async def test_collect_reads_queue_timeouts_and_pause(session_factory, tmp_path):
+    from datetime import timedelta
+
+    from review_data.core.db.analysis_repository import FAILURE_REASONS
+    from review_data.core.db.models import AnalysisJob, ProductRow
+    from review_data.core.db.pipeline_control import set_paused
+    from review_data.core.service.ops_check import collect, report
+    from tests.test_analysis_pipeline import config
+
+    now = datetime.now(UTC)
+    async with session_factory() as s:
+        for i in range(12):
+            s.add(ProductRow(platform="kurly", product_id=f"p{i}", name="상품", url="https://x"))
+        await s.flush()
+        s.add(
+            AnalysisJob(
+                platform="kurly",
+                product_id="p0",
+                status="queued",
+                input_review_count=10,
+                created_at=now - timedelta(hours=3),
+            )
+        )
+        s.add(
+            AnalysisJob(
+                platform="kurly",
+                product_id="p1",
+                status="done",
+                input_review_count=10,
+                completed_at=now - timedelta(hours=1),
+            )
+        )
+        # 시간 초과로 다시 대기 중인 작업 10건
+        for i in range(2, 12):
+            s.add(
+                AnalysisJob(
+                    platform="kurly",
+                    product_id=f"p{i}",
+                    status="queued",
+                    last_error=FAILURE_REASONS["timeout"],
+                    created_at=now,
+                )
+            )
+        await s.commit()
+    (tmp_path / "review_data-20200101T000000Z.dump").write_text("x")
+    async with session_factory() as s:
+        facts = await collect(s, config(), backup_dir=tmp_path, now=now)
+    assert facts["backlog_jobs"] == 11 and facts["recent_timeouts"] == 10
+    assert facts["oldest_queued_seconds"] == 3 * 3600
+    assert facts["seconds_since_last_done"] == 3600 and facts["v4_service"] == "disabled"
+    result = report(facts)
+    assert not result["ok"]
+    assert [a["kind"] for a in result["alerts"]] == [
+        "queue_oldest",
+        "completion_stalled",
+        "timeouts",
+        "backup_age",
+    ]
+
+    async with session_factory() as s:
+        await set_paused(s, "analysis", True)
+        await s.commit()
+    async with session_factory() as s:
+        paused = report(await collect(s, config(), now=now))
+    # 멈춤은 알려 주지만 장애가 아니다. 시간 초과 경고는 그대로 남는다.
+    assert [a["kind"] for a in paused["alerts"]] == ["analysis_paused", "timeouts"]
+    assert not paused["ok"]
