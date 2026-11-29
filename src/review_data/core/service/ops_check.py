@@ -5,8 +5,15 @@
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+from sqlalchemy import text
+
+from review_data.core.db.analysis_repository import FAILURE_REASONS
+from review_data.core.db.pipeline_control import analysis_stopped
+from review_data.core.service.analysis_backlog import backlog_status
+from review_data.core.service.v4_status import service_health
 
 
 @dataclass(frozen=True)
@@ -63,3 +70,59 @@ def backup_age_seconds(directory: Path, now: datetime | None = None) -> int | No
         if (m := _BACKUP_NAME.match(p.name))
     ]
     return round((now - max(stamps)).total_seconds()) if stamps else None
+
+
+TIMEOUT_WINDOW_MINUTES = 30
+# 운영자가 멈춘 상태는 알려 주기만 하고 장애로 세지 않는다.
+INFO_KINDS = frozenset({"analysis_paused"})
+
+
+async def collect(
+    session, settings, *, backup_dir: Path | None = None, now: datetime | None = None, client=None
+) -> dict:
+    """DB·v4 서비스·백업 폴더에서 판정에 쓸 값을 모은다. input_payload는 읽지 않는다."""
+    now = now or datetime.now(UTC)
+    backlog = await backlog_status(session, now=now)
+    row = (
+        (
+            await session.execute(
+                text(
+                    """
+            SELECT max(completed_at) FILTER (WHERE status = 'done') AS last_done_at,
+                   count(*) FILTER (WHERE last_error = :timeout AND updated_at >= :since)
+                     AS recent_timeouts
+            FROM analysis_jobs
+            WHERE completed_at >= :day OR updated_at >= :since
+            """
+                ),
+                {
+                    "timeout": FAILURE_REASONS["timeout"],
+                    "since": now - timedelta(minutes=TIMEOUT_WINDOW_MINUTES),
+                    "day": now - timedelta(days=1),
+                },
+            )
+        )
+        .mappings()
+        .one()
+    )
+    last_done = row["last_done_at"]
+    facts = {
+        "analysis_paused": await analysis_stopped(session),
+        "backlog_jobs": backlog["backlog_jobs"],
+        "oldest_queued_seconds": backlog["oldest_queued_seconds"],
+        "seconds_since_last_done": round((now - last_done).total_seconds()) if last_done else None,
+        "recent_timeouts": int(row["recent_timeouts"]),
+        "v4_service": (await service_health(settings, client))["state"],
+    }
+    if backup_dir is not None:
+        facts["backup_age_seconds"] = backup_age_seconds(backup_dir, now)
+    return facts
+
+
+def report(facts: dict, limits: Thresholds = DEFAULT_THRESHOLDS) -> dict:
+    alerts = evaluate(facts, limits)
+    return {
+        "ok": all(a["kind"] in INFO_KINDS for a in alerts),
+        "alerts": alerts,
+        "facts": facts,
+    }
