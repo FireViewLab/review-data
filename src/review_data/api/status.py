@@ -39,6 +39,7 @@ from review_data.core.service.operations import (
     discovery_status,
     operational_status,
     queue_status,
+    recent_review_counts,
     review_totals,
 )
 from review_data.core.service.scheduling import _SCHEDULER_LOCK_KEY
@@ -437,21 +438,9 @@ async def build_live(app, session) -> dict:
     return result
 
 
-async def build_overview(app, session) -> dict:
-    settings = await effective_analysis_settings(session, get_settings())
-    result = await operational_status(session)
-    # 플랫폼별 전체 리뷰 수는 리뷰 420만 건을 훑어 20초 넘게 걸린다. 10분 동안 재사용한다.
-    cached_totals = getattr(app.state, "review_totals_cache", None)
-    if cached_totals is None or time.monotonic() - cached_totals[0] > REVIEW_TOTALS_TTL_SECONDS:
-        cached_totals = app.state.review_totals_cache = (
-            time.monotonic(),
-            await review_totals(session),
-        )
-    metrics = await collection_metrics(session, cached_totals[1])
-    result["platforms"] = [
-        {key: row[key] for key in ("platform", "products", "reviews")} for row in metrics
-    ]
-    result["totals"] = (
+async def _overview_totals(session, settings, metrics) -> dict:
+    """등록 상품, 저장 분석 결과, 리뷰 없는 상품 수와 플랫폼별 리뷰 합계."""
+    totals = (
         await rows(
             session,
             """
@@ -471,7 +460,42 @@ async def build_overview(app, session) -> dict:
             {"model": settings.ai_model_version, "policy": settings.ai_policy_version},
         )
     )[0]
-    result["totals"]["reviews"] = sum(row["reviews"] for row in metrics)
+    totals["reviews"] = sum(row["reviews"] for row in metrics)
+    return totals
+
+
+async def build_overview(app, session, *, quick: bool = False) -> dict:
+    """quick=True면 수십 초 걸리는 합계(전체 리뷰 수, 저장 분석 결과 수)를 빼고 만든다.
+
+    캐시가 빈 첫 응답에 쓴다. 화면은 totals가 없으면 "집계 중"으로 보여 주고, 백그라운드 갱신이
+    끝나면 다시 읽는다.
+    """
+    settings = await effective_analysis_settings(session, get_settings())
+    result = await operational_status(session)
+    # 플랫폼별 전체 리뷰 수는 리뷰 420만 건을 훑어 20초 넘게 걸린다. 10분 동안 재사용한다.
+    cached_totals = getattr(app.state, "review_totals_cache", None)
+    if quick and cached_totals is None:
+        # 최근 15분 신규·갱신 수는 인덱스로 바로 센다. 플랫폼별 전체 수만 비워 둔다.
+        recent = await recent_review_counts(session)
+        metrics = [
+            {"platform": platform, "new_reviews": 0, "refreshed_reviews": 0, **counts}
+            for platform, counts in sorted(recent.items())
+        ]
+        result["platforms"] = []
+        result["totals"] = None
+    else:
+        if cached_totals is None or (
+            time.monotonic() - cached_totals[0] > REVIEW_TOTALS_TTL_SECONDS
+        ):
+            cached_totals = app.state.review_totals_cache = (
+                time.monotonic(),
+                await review_totals(session),
+            )
+        metrics = await collection_metrics(session, cached_totals[1])
+        result["platforms"] = [
+            {key: row[key] for key in ("platform", "products", "reviews")} for row in metrics
+        ]
+        result["totals"] = await _overview_totals(session, settings, metrics)
     result["timeline"] = await rows(
         session,
         """
@@ -541,11 +565,17 @@ async def overview(request: Request, session: SessionDep, refresh: bool = False)
         async with app.state.status_cache_lock:
             cached = getattr(app.state, "status_cache", None)
             if cached is None:
+                # 첫 응답은 합계 없이 바로 돌려주고 합계는 백그라운드에서 한 번만 센다.
                 started = time.monotonic()
-                result = await build_overview(app, session)
+                result = await build_overview(app, session, quick=True)
                 now = time.monotonic()
                 cached = app.state.status_cache = now, result, now - started
-        return {**cached[1], "refreshing": False}
+                if result["totals"] is None:
+                    app.state.status_refresh_task = asyncio.create_task(
+                        _refresh_overview(app, cached)
+                    )
+        task = getattr(app.state, "status_refresh_task", None)
+        return {**cached[1], "refreshing": task is not None and not task.done()}
     task = getattr(app.state, "status_refresh_task", None)
     refreshing = task is not None and not task.done()
     # 집계가 느린 동안에는 갱신 간격도 늘려 DB를 계속 붙잡지 않는다.
