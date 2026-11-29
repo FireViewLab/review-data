@@ -136,3 +136,27 @@ async def test_collect_reads_queue_timeouts_and_pause(session_factory, tmp_path)
     # 멈춤은 알려 주지만 장애가 아니다. 시간 초과 경고는 그대로 남는다.
     assert [a["kind"] for a in paused["alerts"]] == ["analysis_paused", "timeouts"]
     assert not paused["ok"]
+
+
+def test_cli_exit_code_follows_report(monkeypatch):
+    import json
+
+    from typer.testing import CliRunner
+
+    from review_data import cli
+    from review_data.core.service.ops_check import report
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://x/y")
+    facts = {**HEALTHY}
+
+    async def fake(backup_dir, limits):
+        return report(facts, limits)
+
+    monkeypatch.setattr(cli, "_run_ops_check", fake)
+    runner = CliRunner()
+    healthy = runner.invoke(cli.app, ["ops-check"])
+    assert healthy.exit_code == 0 and json.loads(healthy.stdout)["ok"] is True
+    facts["recent_timeouts"] = 5
+    broken = runner.invoke(cli.app, ["ops-check", "--timeouts", "5"])
+    assert broken.exit_code == 1
+    assert [a["kind"] for a in json.loads(broken.stdout)["alerts"]] == ["timeouts"]
