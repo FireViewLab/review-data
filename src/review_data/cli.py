@@ -462,6 +462,38 @@ async def _run_v4_backfill(concurrency: int, max_jobs: int) -> None:
         await engine.dispose()
 
 
+@app.command("ops-check")
+def ops_check(
+    backup_dir: Annotated[
+        Path | None, typer.Option("--backup-dir", help="백업 나이도 확인할 폴더")
+    ] = None,
+    oldest_queued_minutes: int = typer.Option(120, "--oldest-queued-minutes", min=1),
+    stall_minutes: int = typer.Option(30, "--stall-minutes", min=1),
+    timeouts: int = typer.Option(10, "--timeouts", min=1),
+    backup_hours: int = typer.Option(26, "--backup-hours", min=1),
+) -> None:
+    """운영 장애를 점검합니다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝납니다."""
+    _require_env()
+    from review_data.core.service.ops_check import Thresholds
+
+    limits = Thresholds(oldest_queued_minutes, stall_minutes, timeouts, backup_hours)
+    result = asyncio.run(_run_ops_check(backup_dir, limits))
+    typer.echo(json.dumps(result, ensure_ascii=False))
+    raise typer.Exit(0 if result["ok"] else 1)
+
+
+async def _run_ops_check(backup_dir, limits):
+    from review_data.core.service.ops_check import collect, report
+
+    engine = create_engine()
+    try:
+        async with create_session_factory(engine)() as session:
+            facts = await collect(session, get_settings(), backup_dir=backup_dir)
+        return report(facts, limits)
+    finally:
+        await engine.dispose()
+
+
 @app.command("analysis-fill-input-signature")
 def analysis_fill_input_signature(
     batch_size: int = typer.Option(500, "--batch-size", min=1, max=5000),

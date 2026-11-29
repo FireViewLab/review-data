@@ -333,6 +333,9 @@ BACKUP_STREAM_CMD='gcloud storage cp - gs://<버킷>/{name}' scripts/db-backup.s
 ```bash
 EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh review_data-<UTC시각>.dump
 ```
+### 장애 점검
+
+`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
 
 ### 운영 대시보드
 
