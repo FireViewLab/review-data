@@ -178,8 +178,8 @@ def test_overview_returns_last_snapshot_and_refreshes_in_background(engine, dash
 
     with TestClient(module.app) as client:
         client.post("/status/login", json={"token": "data-only-secret"})
-        first = client.get("/status/api/overview").json()
-        assert first["refreshing"] is False
+        # 첫 응답은 합계 없이 오고 합계를 백그라운드에서 센다. 채워진 뒤부터 본다.
+        first = overview_with_totals(client)
         again = client.get("/status/api/overview").json()
         assert again["checked_at"] == first["checked_at"] and again["refreshing"] is False
 
@@ -214,7 +214,7 @@ def test_live_is_fast_subset_and_refresh_forces_slow_totals(engine, dashboard_se
         assert not {"totals", "platforms", "timeline"} & set(live)
         assert "new_reviews" not in live["rates_15m"]
 
-        first = client.get("/status/api/overview").json()
+        first = overview_with_totals(client)
         assert {"totals", "platforms", "timeline", "queues", "workers"} <= set(first)
         assert "new_reviews" in first["rates_15m"]
         # 주기(1분) 안이어도 새로고침 요청은 갱신을 바로 시작한다.
