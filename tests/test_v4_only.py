@@ -14,25 +14,13 @@ from review_data.core.db.models import AnalysisJob, AnalysisRefreshControl, Revi
 from review_data.core.service import v4_adopt
 from review_data.core.settings import Settings
 from review_data.worker.analysis_worker import run_once
-from tests.test_analysis_pipeline import Client, config, seed, v2_results
-from tests.test_v4_results import _v4
-
-MODEL, POLICY = "ptext-koelectra-v4.0", "text-first-v1"
-
-
-def _v4_settings(**extra):
-    return config(
-        ai_contract_version="v4",
-        ai_model_version=MODEL,
-        ai_policy_version=POLICY,
-        v4_analyze_url="http://v4.invalid/v4/analyze",
-        v4_internal_token="secret",
-        **extra,
-    )
+from tests.test_analysis_pipeline import config, seed
+from tests.v4_helpers import MODEL, POLICY, v4_settings
+from tests.v4_helpers import v4_response as _v4
 
 
 async def test_v4_contract_stores_v4_results_without_v3(session_factory, monkeypatch):
-    settings = _v4_settings()
+    settings = v4_settings()
     await seed(session_factory, settings)
     calls = []
 
@@ -64,7 +52,7 @@ async def test_v4_contract_stores_v4_results_without_v3(session_factory, monkeyp
     ],
 )
 async def test_v4_errors_keep_failure_kinds(session_factory, monkeypatch, error, queued, label):
-    settings = _v4_settings()
+    settings = v4_settings()
     await seed(session_factory, settings)
 
     async def broken(*args, **kwargs):
@@ -103,26 +91,41 @@ def test_v4_contract_needs_v4_url_not_stream_url():
         Settings(**base, ai_stream_url="http://test.invalid/analyze")
 
 
-async def test_adopt_marks_filled_jobs_current_without_reanalysis(session_factory, monkeypatch):
-    # v3.1 계약 시절: v3.1 결과 저장 뒤 v4를 덧붙여 채웠다.
-    old = config(
-        ai_contract_version="v2",
-        ai_model_version="v1",
-        ai_policy_version="p1",
-        v4_analyze_url="http://v4.invalid/v4/analyze",
-        v4_internal_token="secret",
-    )
-    await seed(session_factory, old)
+async def _legacy_job_with_v4(factory):
+    """v3.1 계약 시절 작업: v3.1 결과를 저장한 뒤 같은 입력으로 v4 칸을 덧붙여 채웠다."""
+    from datetime import UTC, datetime
 
-    async def fake_analyze(url, token, platform, product_id, reviews, **kwargs):
-        return _v4(reviews)
+    old = config(ai_model_version="v1", ai_policy_version="p1")
+    job_id = await seed(factory, old)
+    now = datetime.now(UTC)
+    async with factory() as s:
+        job = await s.get(AnalysisJob, job_id)
+        job.status, job.completed_at, job.v4_completed_at = "done", now, now
+        job.model_version, job.policy_version = "v1", "p1"
+        job.result = {"review_count": 2, "contract_version": "v2"}
+        for review in job.input_payload["reviews"]:
+            s.add(
+                ReviewAnalysisRow(
+                    analysis_job_id=job.id,
+                    platform=job.platform,
+                    product_id=job.product_id,
+                    review_id=review["review_id"],
+                    input_hash=job.input_hash,
+                    model_version="v1",
+                    policy_index_v3=80.4,
+                    text_probability_v4=0.42,
+                    text_score_v4=58,
+                    policy_index_v4=61.2,
+                    level_v4="WARN",
+                    model_version_v4=MODEL,
+                    policy_version_v4=POLICY,
+                )
+            )
+        await s.commit()
 
-    monkeypatch.setattr(v4_client, "analyze", fake_analyze)
 
-    async def respond(kwargs):
-        return v2_results(kwargs["reviews"])
-
-    assert await run_once(session_factory, "w", settings=old, client=Client(respond))
+async def test_adopt_marks_filled_jobs_current_without_reanalysis(session_factory):
+    await _legacy_job_with_v4(session_factory)
     async with session_factory() as s:
         s.add(AnalysisRefreshControl(id=1, model_version="v1", policy_version="p1", enabled=False))
         await s.commit()
@@ -137,7 +140,7 @@ async def test_adopt_marks_filled_jobs_current_without_reanalysis(session_factor
         await s.commit()
     assert result["adopted"] == 1 and result["dashboard_target_updated"]
 
-    settings = _v4_settings()
+    settings = v4_settings()
     async with session_factory() as s:
         job = await s.scalar(select(AnalysisJob))
         control = await s.get(AnalysisRefreshControl, 1)
