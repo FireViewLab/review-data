@@ -9,8 +9,8 @@ from review_data.core.db.analysis_repository import FAILURE_REASONS, AnalysisRep
 from review_data.core.db.models import AnalysisJob, ReviewAnalysisRow
 from review_data.worker.analysis_worker import OutageGuard, run_once
 from tests.test_analysis_pipeline import seed
-from tests.test_v4_only import _v4_settings
-from tests.test_v4_results import _v4
+from tests.v4_helpers import v4_response as _v4
+from tests.v4_helpers import v4_settings
 
 
 async def _job(factory):
@@ -24,7 +24,7 @@ async def _rows(factory):
 
 
 async def test_slow_response_requeues_without_saving(session_factory, monkeypatch):
-    settings = _v4_settings(ai_timeout_seconds=0.2)
+    settings = v4_settings(ai_timeout_seconds=0.2)
     await seed(session_factory, settings)
 
     async def slow(url, token, platform, product_id, reviews, **kwargs):
@@ -40,7 +40,7 @@ async def test_slow_response_requeues_without_saving(session_factory, monkeypatc
 
 
 async def test_late_response_after_takeover_is_not_saved(session_factory, monkeypatch):
-    settings = _v4_settings()
+    settings = v4_settings()
     await seed(session_factory, settings)
 
     async def taken_over(url, token, platform, product_id, reviews, **kwargs):
@@ -58,7 +58,7 @@ async def test_late_response_after_takeover_is_not_saved(session_factory, monkey
 
 
 async def test_result_is_saved_once_for_the_same_claim(session_factory, monkeypatch):
-    settings = _v4_settings()
+    settings = v4_settings()
     await seed(session_factory, settings)
     async with session_factory() as s:
         claim = await AnalysisRepository(s).claim("w", 60)
@@ -75,7 +75,7 @@ async def test_result_is_saved_once_for_the_same_claim(session_factory, monkeypa
 
 
 async def test_consecutive_outages_pause_then_recover(session_factory, monkeypatch):
-    settings = _v4_settings(ai_outage_failure_threshold=2, ai_outage_pause_seconds=60)
+    settings = v4_settings(ai_outage_failure_threshold=2, ai_outage_pause_seconds=60)
     await seed(session_factory, settings)
     clock = [0.0]
     guard = OutageGuard(settings, clock=lambda: clock[0])
@@ -105,7 +105,7 @@ async def test_consecutive_outages_pause_then_recover(session_factory, monkeypat
 
 
 async def test_exhausted_attempts_end_as_failed(session_factory, monkeypatch):
-    settings = _v4_settings()
+    settings = v4_settings()
     await seed(session_factory, settings)
     async with session_factory() as s:
         await s.execute(update(AnalysisJob).values(max_attempts=2))
