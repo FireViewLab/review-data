@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
-from review_data.core.analysis_stream import AnalysisStreamError, AnalysisStreamResult
+from review_data.core import v4_client
+from review_data.core.analysis_errors import AnalysisError
 from review_data.core.db.analysis_repository import (
     FAILURE_REASONS,
     AnalysisRepository,
@@ -18,12 +19,13 @@ from review_data.worker.analysis_worker import run_once
 
 
 def config(**values):
-    return Settings(
-        _env_file=None,
-        ai_analysis_enabled=True,
-        ai_stream_url="http://test.invalid/analyze",
-        **values,
-    )
+    base = {
+        "_env_file": None,
+        "ai_analysis_enabled": True,
+        "v4_analyze_url": "http://v4.invalid/v4/analyze",
+        "v4_internal_token": "secret",
+    }
+    return Settings(**{**base, **values})
 
 
 async def seed(factory, settings=None, count=2):
@@ -43,21 +45,15 @@ async def seed(factory, settings=None, count=2):
 
 
 def results(reviews):
-    return AnalysisStreamResult(
-        [
-            {
-                "review_id": r["review_id"],
-                "rti": 0,
-                "level": "danger",
-                "text_score": None,
-                "behavior_score": None,
-                "network_score": None,
-                "reasons": [],
-            }
-            for r in reviews
-        ],
+    """본문이 있는 리뷰마다 지수 0(DANGER)을 돌려주는 가짜 v4 응답."""
+    return v4_client.V4Response(
         "v1",
         "p1",
+        [
+            v4_client.V4Result(r["review_id"], 1.0, 0, 0.0, "DANGER")
+            for r in reviews
+            if r.get("content")
+        ],
     )
 
 
@@ -82,8 +78,8 @@ async def test_success_is_atomic_and_unchanged_input_reused(session_factory):
         assert await repo.enqueue("kurly", "p", config()) == job
         status = await repo.status("kurly", "p", config())
         assert status["status"] == "done" and len(status["results"]) == 2
-        assert status["results"][0]["rti"] == 0
-        assert status["results"][0]["text_score"] is None
+        assert status["results"][0]["policy_index_v4"] == 0
+        assert status["results"][0]["level_v4"] == "DANGER"
     assert not await run_once(session_factory, "w", settings=config(), client=client)
     assert client.calls == 1
 
@@ -144,9 +140,9 @@ async def test_changed_input_during_request_discards_old_results(session_factory
     "error,kind",
     [
         (TimeoutError(), "timeout"),
-        (AnalysisStreamError("x", retryable=True, kind="conflict"), "conflict"),
-        (AnalysisStreamError("x", retryable=True, kind="transport"), "transport"),
-        (AnalysisStreamError("x", retryable=True), "validation"),
+        (AnalysisError("x", retryable=True, kind="conflict"), "conflict"),
+        (AnalysisError("x", retryable=True, kind="transport"), "transport"),
+        (AnalysisError("x", retryable=True), "validation"),
     ],
 )
 async def test_failure_cause_is_classified_and_conflict_waits_longer(session_factory, error, kind):
@@ -171,7 +167,7 @@ async def test_failure_records_only_generic_error(session_factory, retryable, st
     job = await seed(session_factory)
 
     async def fail(kwargs):
-        raise AnalysisStreamError("private-token-and-review-content", retryable=retryable)
+        raise AnalysisError("private-token-and-review-content", retryable=retryable)
 
     await run_once(session_factory, "w", settings=config(), client=Client(fail))
     async with session_factory() as s:
@@ -186,8 +182,11 @@ async def test_database_constraint_failure_rolls_back_results_and_done(session_f
     job = await seed(session_factory)
 
     async def invalid(kwargs):
+        import dataclasses
+
         response = results(kwargs["reviews"])
-        response.results[-1]["rti"] = 101
+        # 범위를 벗어난 값은 DB 제약에 걸린다. 결과와 완료 표시가 함께 취소돼야 한다.
+        response.results[-1] = dataclasses.replace(response.results[-1], policy_index=101)
         return response
 
     await run_once(session_factory, "w", settings=config(), client=Client(invalid))
@@ -360,63 +359,57 @@ def test_settings_reject_missing_or_credential_embedded_endpoint():
     with pytest.raises(ValueError):
         Settings(_env_file=None, ai_analysis_enabled=True)
     with pytest.raises(ValueError):
-        Settings(_env_file=None, ai_stream_url="https://user:secret@example.com")
+        Settings(
+            _env_file=None,
+            v4_analyze_url="https://user:secret@example.com",
+            v4_internal_token="t",
+        )
     assert "private-token" not in repr(config(ai_internal_token="private-token"))
 
 
-async def test_mock_http_stream_to_persisted_database(session_factory, monkeypatch):
+async def test_mock_http_v4_to_persisted_database(session_factory, monkeypatch):
     import json
 
     import httpx
 
-    from review_data.core.analysis_stream import AnalysisStreamClient
-
-    job = await seed(session_factory)
+    await seed(session_factory)
     real_client = httpx.AsyncClient
-
-    def event(name, data):
-        return f"event: {name}\ndata: {json.dumps(data)}\n\n"
 
     def handler(request):
         body = json.loads(request.content)
-        assert request.headers["x-request-id"] == str(job)
-        assert request.headers["idempotency-key"] == str(job)
-        assert "x-analysis-job-id" not in request.headers
-        assert request.headers["x-internal-token"] == "private-token"
-        assert all("author" not in r for r in body["reviews"])
-        content = event(
-            "meta",
-            {
-                "request_id": str(job),
-                "ai_job_id": "ai-1",
+        assert request.url.path == "/v4/analyze"
+        assert request.headers["x-internal-token"] == "secret"
+        # 작성자 정보와 별점 등은 보내지 않고 본문만 보낸다.
+        assert all(set(r) == {"review_id", "content"} for r in body["reviews"])
+        return httpx.Response(
+            200,
+            json={
                 "model_version": "v1",
                 "policy_version": "p1",
-                "platform": "kurly",
-                "product_id": "p",
-                "review_count": 2,
-                "contract_version": "v0.5",
+                "results": [
+                    {
+                        "review_id": r["review_id"],
+                        "text_probability": 0.9,
+                        "text_score": 10,
+                        "policy_index": 20.0,
+                        "level": "DANGER",
+                    }
+                    for r in body["reviews"]
+                ],
             },
         )
-        for r in body["reviews"]:
-            result = results([r]).results[0]
-            result["text_score"] = -1
-            result["request_id"] = str(job)
-            content += event("result", result)
-        content += event("done", {"request_id": str(job), "ai_job_id": "ai-1", "result_count": 2})
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=content)
 
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
     )
-    client = AnalysisStreamClient("https://test.invalid/analyze", token="private-token")
-    await run_once(session_factory, "w", settings=config(), client=client)
+    await run_once(session_factory, "w", settings=config())
     async with session_factory() as s:
         status = await AnalysisRepository(s).status("kurly", "p", config())
         assert status["status"] == "done" and len(status["results"]) == 2
-        assert status["results"][0]["text_score"] is None
-        assert status["job"]["ai_job_id"] == "ai-1"
+        assert status["results"][0]["policy_index_v4"] == 20.0
+        assert status["contract_version"] == "v4" and status["job"]["ai_job_id"] is None
 
 
 async def test_lost_collection_owner_cannot_write_or_enqueue(session_factory):
@@ -789,12 +782,12 @@ def test_outage_guard_pauses_probes_and_backs_off():
 @pytest.mark.parametrize(
     "error,outage",
     [
-        (AnalysisStreamError("x", retryable=True, kind="http"), True),
-        (AnalysisStreamError("x", retryable=True, kind="transport"), True),
+        (AnalysisError("x", retryable=True, kind="http"), True),
+        (AnalysisError("x", retryable=True, kind="transport"), True),
         (TimeoutError(), True),
-        (AnalysisStreamError("x", retryable=False, kind="http"), False),
-        (AnalysisStreamError("x", retryable=True, kind="conflict"), False),
-        (AnalysisStreamError("x", retryable=True), False),
+        (AnalysisError("x", retryable=False, kind="http"), False),
+        (AnalysisError("x", retryable=True, kind="conflict"), False),
+        (AnalysisError("x", retryable=True), False),
     ],
 )
 async def test_run_once_reports_only_ai_outages_to_guard(session_factory, error, outage):
@@ -839,58 +832,16 @@ async def test_run_forever_stops_claiming_during_outage(session_factory, monkeyp
         assert (await s.get(AnalysisJob, job)).status == "queued"
 
 
-def v2_results(reviews):
-    return AnalysisStreamResult(
-        [
-            {
-                "review_id": r["review_id"],
-                "policy_index_v3": 80.4,
-                "evidence_level_v3": "SAFE",
-                "text_score": 54,
-                "behavior_score": None,
-                "network_score": None,
-                "analysis_summary_ko": "정책상 안전 근거가 우세합니다.",
-                "rules_reasons_ko": ["검증된 별점은 5점입니다."],
-                "evidence_reasons_v3": ["RATING_VERIFIED"],
-                "reason_source": "python",
-            }
-            for r in reviews
-        ],
-        "v1",
-        "p1",
-        "ai-1",
-        "v2",
-    )
-
-
-async def test_v2_results_are_stored_beside_v05_fields(session_factory):
-    await seed(session_factory)
-
-    async def respond(kwargs):
-        return v2_results(kwargs["reviews"])
-
-    settings = config(ai_contract_version="v2")
-    assert await run_once(session_factory, "w", settings=settings, client=Client(respond))
-    async with session_factory() as s:
-        status = await AnalysisRepository(s).status("kurly", "p", settings)
-    assert status["status"] == "done" and status["contract_version"] == "v2"
-    row = status["results"][0]
-    assert row["rti"] is None and row["level"] is None and row["reasons"] == []
-    assert row["policy_index_v3"] == 80.4 and row["evidence_level_v3"] == "SAFE"
-    assert row["analysis_summary_ko"] == "정책상 안전 근거가 우세합니다."
-    assert row["rules_reasons_ko"] == ["검증된 별점은 5점입니다."]
-    assert row["evidence_reasons_v3"] == ["RATING_VERIFIED"]
-    assert row["reason_source"] == "python"
-
-
-async def test_v05_results_report_v05_contract(session_factory):
+async def test_results_report_v4_contract(session_factory):
     await seed(session_factory)
     await run_once(session_factory, "w", settings=config(), client=Client())
     async with session_factory() as s:
         status = await AnalysisRepository(s).status("kurly", "p", config())
-    assert status["contract_version"] == "v0.5"
-    assert status["results"][0]["policy_index_v3"] is None
-    assert status["results"][0]["rules_reasons_ko"] == []
+    assert status["contract_version"] == "v4"
+    row = status["results"][0]
+    assert row["level_v4"] == "DANGER" and row["model_version_v4"] == "v1"
+    # 옛 계약 칸은 채우지 않는다.
+    assert row["rti"] is None and row["policy_index_v3"] is None
 
 
 async def test_run_forever_runs_concurrent_slots(session_factory, monkeypatch):
