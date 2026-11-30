@@ -113,7 +113,10 @@ async def analyze(
 
 
 class V4AnalysisClient:
-    """분석 워커용 v4 클라이언트. AnalysisStreamClient와 같은 analyze 시그니처를 쓴다."""
+    """분석 워커용 v4 클라이언트.
+
+    워커가 부르는 analyze(platform, product_id, reviews, job_id, input_hash)를 제공한다.
+    """
 
     contract_version = "v4"
 
