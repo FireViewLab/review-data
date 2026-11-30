@@ -5,7 +5,8 @@ import contextlib
 
 from sqlalchemy import func, select, update
 
-from review_data.core.analysis_stream import AnalysisStreamError, AnalysisStreamResult
+from review_data.core import v4_client
+from review_data.core.analysis_errors import AnalysisError
 from review_data.core.db.analysis_repository import AnalysisRepository
 from review_data.core.db.models import AnalysisJob, AnalysisRefreshControl, ProductRow, ReviewRow
 from review_data.core.service.analysis_refresh import (
@@ -23,7 +24,8 @@ def config(version="v2", **kwargs):
     return Settings(
         _env_file=None,
         ai_analysis_enabled=True,
-        ai_stream_url="https://example.invalid/stream",
+        v4_analyze_url="http://v4.invalid/v4/analyze",
+        v4_internal_token="secret",
         ai_model_version=version,
         ai_policy_version="p1",
         analysis_refresh_enabled=True,
@@ -40,22 +42,18 @@ class Client:
     async def analyze(self, **kwargs):
         self.ids.append(kwargs["job_id"])
         if self.fail:
-            raise AnalysisStreamError("private-token", retryable=False)
-        return AnalysisStreamResult(
-            [
-                {
-                    "review_id": r["review_id"],
-                    "rti": 80 if self.version == "v2" else 50,
-                    "level": "safe" if self.version == "v2" else "warn",
-                    "text_score": 80,
-                    "behavior_score": None,
-                    "network_score": None,
-                    "reasons": [],
-                }
-                for r in kwargs["reviews"]
-            ],
+            raise AnalysisError("private-token", retryable=False)
+        # 버전마다 다른 지수를 돌려 어느 결과가 보이는지 구분한다(v2 → 80, 그 외 → 50).
+        index = 80.0 if self.version == "v2" else 50.0
+        level = "SAFE" if self.version == "v2" else "WARN"
+        return v4_client.V4Response(
             self.version,
             "p1",
+            [
+                v4_client.V4Result(r["review_id"], 0.2, 80, index, level)
+                for r in kwargs["reviews"]
+                if r.get("content")
+            ],
         )
 
 
@@ -105,7 +103,7 @@ async def test_dashboard_target_shared_by_worker_enqueue_and_reads_after_restart
         assert body["is_current"] and body["model_version"] == "v2"
         assert body["target_model_version"] == "v2"
         items, _ = await catalog_page(s, original, 100)
-        assert items[0][1]["is_current"] and items[0][1]["avg_rti"] == 80
+        assert items[0][1]["is_current"] and items[0][1]["avg_policy_index_v4"] == 80
         s.add(ProductRow(platform="kurly", product_id="new", name="새 상품", url="https://x"))
         await s.flush()
         s.add(ReviewRow(platform="kurly", product_id="new", review_id="r", content="신규 리뷰"))
@@ -184,10 +182,10 @@ async def test_failure_retains_old_results_retry_has_new_id_and_success_switches
     async with session_factory() as s:
         visible = await AnalysisRepository(s).status("kurly", "0", settings)
         assert visible["status"] == "done" and visible["is_current"] is False
-        assert visible["model_version"] == "v1" and visible["results"][0]["rti"] == 50
+        assert visible["model_version"] == "v1" and visible["results"][0]["policy_index_v4"] == 50
         assert visible["refresh_job"]["status"] == "queued"
         catalog, _ = await catalog_page(s, settings, 10)
-        assert catalog[0][1]["avg_rti"] == 50 and catalog[0][1]["is_current"] is False
+        assert catalog[0][1]["avg_policy_index_v4"] == 50 and catalog[0][1]["is_current"] is False
     failed = Client(fail=True)
     await run_once(session_factory, "w", settings=settings, client=failed)
     await tick(session_factory, settings)
@@ -211,7 +209,7 @@ async def test_failure_retains_old_results_retry_has_new_id_and_success_switches
         assert legacy["failure_kind"] == "legacy_unknown"
         await s.rollback()
         assert (await AnalysisRepository(s).status("kurly", "0", settings))["results"][0][
-            "rti"
+            "policy_index_v4"
         ] == 50
     await tick(session_factory, settings, retry_failed=True)
     succeeded = Client()
@@ -221,7 +219,7 @@ async def test_failure_retains_old_results_retry_has_new_id_and_success_switches
     async with session_factory() as s:
         visible = await AnalysisRepository(s).status("kurly", "0", settings)
         assert visible["model_version"] == "v2" and visible["is_current"] is True
-        assert visible["results"][0]["rti"] == 80 and visible["refresh_job"] is None
+        assert visible["results"][0]["policy_index_v4"] == 80 and visible["refresh_job"] is None
         assert (await campaign_status(s))[0]["done"] == 1
         assert (await s.get(AnalysisJob, failed.ids[0])).status == "failed"
 
@@ -251,7 +249,7 @@ async def test_new_version_supersedes_campaign_without_erasing_published_result(
         reports = await campaign_status(s)
         assert reports[1]["status"] == "superseded"
         visible = await AnalysisRepository(s).status("kurly", "0", config("v3"))
-        assert visible["model_version"] == "v1" and visible["results"][0]["rti"] == 50
+        assert visible["model_version"] == "v1" and visible["results"][0]["policy_index_v4"] == 50
 
 
 async def test_explicit_start_reactivates_previously_superseded_campaign(session_factory):
@@ -277,11 +275,11 @@ async def test_same_version_rollback_selects_matching_published_result(session_f
     await tick(session_factory, old)
     async with session_factory() as s:
         visible = await AnalysisRepository(s).status("kurly", "0", old)
-        assert visible["model_version"] == "v1" and visible["results"][0]["rti"] == 50
+        assert visible["model_version"] == "v1" and visible["results"][0]["policy_index_v4"] == 50
         assert visible["is_current"] is True
         assert (await campaign_status(s))[0]["total"] == 0
         catalog, _ = await catalog_page(s, old, 10)
-        assert catalog[0][1]["avg_rti"] == 50
+        assert catalog[0][1]["avg_policy_index_v4"] == 50
 
 
 async def test_retry_reconciles_recent_failure_before_reset(session_factory):
@@ -317,7 +315,7 @@ async def test_start_retargets_entire_old_queue_with_bounded_new_ids(session_fac
         report = (await campaign_status(s))[0]
         assert report["total"] == 3 and report["queued"] == 1 and report["waiting"] == 2
         visible = await AnalysisRepository(s).status("kurly", "0", config())
-        assert visible["results"][0]["rti"] == 50
+        assert visible["results"][0]["policy_index_v4"] == 50
     client = Client()
     await run_once(session_factory, "replacement", settings=config(), client=client)
     assert client.ids[0] not in old_ids

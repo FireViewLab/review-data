@@ -8,7 +8,7 @@ import time
 from sqlalchemy.exc import SQLAlchemyError
 
 from review_data.core import v4_client
-from review_data.core.analysis_stream import AnalysisStreamClient, AnalysisStreamError
+from review_data.core.analysis_errors import AnalysisError
 from review_data.core.db.analysis_control import effective_analysis_settings
 from review_data.core.db.analysis_repository import AnalysisRepository
 from review_data.core.db.pipeline_control import analysis_stopped
@@ -71,31 +71,22 @@ async def _heartbeat(factory, claim, worker_id, lease_seconds):
 
 
 def _analysis_client(settings: Settings, payload: dict):
-    """계약이 v4면 v4 서비스, 아니면 기존 SSE 분석 서버로 보낸다."""
-    if settings.ai_contract_version == "v4":
-        return v4_client.V4AnalysisClient(
-            settings.v4_analyze_url,
-            settings.v4_internal_token.get_secret_value() if settings.v4_internal_token else "",
-            timeout=settings.v4_timeout_seconds,
-            model_version=payload.get("model_version"),
-            policy_version=payload.get("policy_version"),
-        )
-    return AnalysisStreamClient(
-        settings.ai_stream_url,
-        token=settings.ai_internal_token.get_secret_value() if settings.ai_internal_token else None,
-        timeout=settings.ai_timeout_seconds,
+    """v4 분석 서비스 클라이언트. 요청한 목표 버전을 함께 기억해 빈 입력의 결과에 쓴다."""
+    return v4_client.V4AnalysisClient(
+        settings.v4_analyze_url,
+        settings.v4_internal_token.get_secret_value() if settings.v4_internal_token else "",
+        timeout=settings.v4_timeout_seconds,
         model_version=payload.get("model_version"),
         policy_version=payload.get("policy_version"),
-        contract=settings.ai_contract_version,
     )
 
 
 async def _call(client, **kwargs):
-    """v4 오류를 분석 서버 오류와 같은 구분(원인·재시도)으로 바꿔 실패 처리·장애 감지를 공유한다."""
+    """v4 오류를 실패 처리·장애 감지가 쓰는 원인·재시도 구분으로 바꾼다."""
     try:
         return await client.analyze(**kwargs)
     except v4_client.V4Error as exc:
-        raise AnalysisStreamError(str(exc), retryable=exc.retryable, kind=exc.kind) from exc
+        raise AnalysisError(str(exc), retryable=exc.retryable, kind=exc.kind) from exc
 
 
 async def run_once(
@@ -146,7 +137,7 @@ async def run_once(
     request = None
     try:
         if not payload.get("reviews") or not claim["input_hash"]:
-            raise AnalysisStreamError("저장된 분석 입력이 없습니다.")
+            raise AnalysisError("저장된 분석 입력이 없습니다.")
         client = client or _analysis_client(settings, payload)
         heartbeat = asyncio.create_task(_heartbeat(factory, claim, worker_id, lease_seconds))
         request = asyncio.create_task(
@@ -176,9 +167,9 @@ async def run_once(
             await session.commit()
         if guard is not None:
             guard.record(False)
-    except (AnalysisStreamError, TimeoutError, SQLAlchemyError) as exc:
-        retryable = not isinstance(exc, AnalysisStreamError) or exc.retryable
-        if isinstance(exc, AnalysisStreamError):
+    except (AnalysisError, TimeoutError, SQLAlchemyError) as exc:
+        retryable = not isinstance(exc, AnalysisError) or exc.retryable
+        if isinstance(exc, AnalysisError):
             kind = exc.kind
         else:
             kind = "timeout" if isinstance(exc, TimeoutError) else "storage"

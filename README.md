@@ -253,29 +253,22 @@ class MusinsaCollector(BrowserCollector):
 ### 저장된 리뷰 분석
 
 수집 워커는 리뷰 저장과 분석 작업 예약을 같은 트랜잭션으로 처리한다.
-독립 `analysis-worker`가 저장된 입력을 AI에 POST하고 SSE를 검증한다.
-모든 리뷰 결과와 `done`·정상 스트림 종료를 확인한 뒤 결과 저장과 완료를 함께 커밋한다.
+독립 `analysis-worker`가 저장된 입력을 AI 서버의 v4 분석 서비스(`POST /v4/analyze`)에 보낸다.
+응답의 리뷰 식별자·값 범위·모델과 정책 버전을 확인한 뒤 결과 저장과 완료를 함께 커밋한다.
 입력이 바뀐 분석 결과는 `stale`로 처리하고 조회 결과에 포함하지 않는다.
 
-- 상품 조회의 `analysis`와 `GET /api/v1/{platform}/products/{product_id}/analysis`로 상태와 결과를 조회한다.
+- 상품 조회의 `analysis`와 `GET /api/v1/{platform}/products/{product_id}/analysis`로 상태와 결과를 조회한다. 결과에는 v4 필드만 담긴다.
 - 결과 조회의 `limit`·`cursor`는 리뷰 페이지와 같으며 `review_count`는 입력 전체 건수다.
 - `GET /api/v1/analysis-jobs/{job_id}`로 작업 상태를 조회한다. 조회 API에는 `X-Internal-Token`이 필요하다.
-- 점수 없음은 `null`이며 점수 `0`은 그대로 보존한다. 응답 레벨·이유는 AI 결과를 사용한다.
+- 본문이 빈 리뷰는 v4가 판단하지 않아 결과가 없다. 값 없음은 `null`이며 0점과 구분한다.
 
-기본 `AI_ANALYSIS_ENABLED=false`다. 합의된 신규 URL은
-`https://ai.re-view.kr/api/v1/data/analyze/stream`이다. AI 운영 문서의 `request_id`·`ai_job_id` 이벤트 규격을 따른다. 서버 인증 토큰 설정과
-소규모 검증 후 전체 자동 분석을 활성화한다.
-현재 운영 JSON `/api/v1/data/analyze`를 SSE URL로 그대로 지정하면 안 된다.
-[합의 SSE 계약](docs/projects/review-data/specs/2026-10-07-analysis-stream-contract.md)을 담당자와 확인한다.
-요청의 `X-Request-ID`와 `Idempotency-Key`는 같은 Data 분석 job ID를 사용한다.
-이벤트 `request_id`는 Data ID이고 `ai_job_id`·응답 `X-Analysis-Job-ID`는 AI 내부 ID다.
-재시도에도 Data ID를 유지하고 AI 내부 ID는 완료 기록에 보존한다.
-서버 `.env`에 `AI_STREAM_URL`, 인증용 `AI_INTERNAL_TOKEN`,
-`AI_MODEL_VERSION`·`AI_POLICY_VERSION`을 설정하고 `AI_ANALYSIS_ENABLED=true`로 전환한다.
+기본 `AI_ANALYSIS_ENABLED=false`다. 서버 `.env`에 `V4_ANALYZE_URL`(예: `https://ai.re-view.kr/v4/analyze`),
+`V4_INTERNAL_TOKEN`, `AI_MODEL_VERSION=ptext-koelectra-v4.0`·`AI_POLICY_VERSION=text-first-v1`을 설정하고
+`AI_ANALYSIS_ENABLED=true`로 전환한다. AI 서버가 CPU라 `ANALYSIS_CONCURRENCY=1`, `V4_TIMEOUT_SECONDS=300`으로 둔다.
 토큰은 채팅·로그에 출력하지 않는다. 설정 변경 후 다음과 같이 적용한다.
 
 ```sh
-docker compose up -d --no-build --no-deps --force-recreate api worker analysis-worker
+docker compose up -d --no-build --no-deps --force-recreate api worker analysis-worker analysis-worker-2
 docker compose exec -T analysis-worker crawler analysis-backfill
 ```
 

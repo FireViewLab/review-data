@@ -24,7 +24,8 @@ def config(**values):
     return Settings(
         _env_file=None,
         ai_analysis_enabled=True,
-        ai_stream_url="http://test.invalid/stream",
+        v4_analyze_url="http://v4.invalid/v4/analyze",
+        v4_internal_token="secret",
         **values,
     )
 

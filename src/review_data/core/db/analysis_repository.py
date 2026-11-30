@@ -462,7 +462,7 @@ class AnalysisRepository:
             .with_for_update()
         )
 
-    async def complete(self, claim: dict, worker_id: str, response, settings: Settings):
+    async def complete(self, claim: dict, worker_id: str, response: V4Response, settings: Settings):
         settings = await effective_analysis_settings(self.session, settings)
         # 수집 저장과 같은 순서로 잠근다.
         product = await self.lock_product(claim["platform"], claim["product_id"])
@@ -483,36 +483,7 @@ class AnalysisRepository:
             settings.ai_policy_version and response.policy_version != settings.ai_policy_version
         ):
             raise ValueError("목표 분석 버전과 응답 버전이 다릅니다.")
-        if isinstance(response, V4Response):
-            return await self._complete_v4(job, response)
-        expected = {r["review_id"] for r in (job.input_payload or {}).get("reviews", [])}
-        results = response.results
-        actual = [r["review_id"] for r in results]
-        if len(actual) != len(expected) or set(actual) != expected:
-            raise ValueError("분석 결과의 리뷰 식별자가 입력과 다릅니다.")
-        for result in results:
-            self.session.add(
-                ReviewAnalysisRow(
-                    analysis_job_id=job.id,
-                    platform=job.platform,
-                    product_id=job.product_id,
-                    input_hash=job.input_hash,
-                    model_version=response.model_version,
-                    **result,
-                )
-            )
-        job.model_version = response.model_version
-        job.policy_version = response.policy_version
-        job.result = {
-            "review_count": len(results),
-            "ai_job_id": response.ai_job_id,
-            "contract_version": response.contract_version,
-        }
-        job.status = "done"
-        job.completed_at = datetime.now(UTC)
-        job.lease_expires_at = None
-        await self.session.flush()
-        return True
+        return await self._complete_v4(job, response)
 
     async def _complete_v4(self, job: AnalysisJob, response: V4Response) -> bool:
         """v4 단독 분석 결과를 저장한다. 본문이 빈 리뷰는 v4가 판단하지 않아 행을 만들지 않는다."""
