@@ -246,7 +246,7 @@ def test_expired_and_tampered_sessions_fail(engine, dashboard_settings):
 
 
 def test_backfill_controls_authenticated_persisted_and_resumable(_clean_db, dashboard_settings):
-    dashboard_settings.ai_stream_url = "https://example.invalid/stream"
+    dashboard_settings.v4_analyze_url = "https://example.invalid/v4/analyze"
     dashboard_settings.ai_model_version = "old-model"
     dashboard_settings.ai_policy_version = "old-policy"
     target = {"model_version": "new-model", "policy_version": "new-policy"}
