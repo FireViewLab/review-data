@@ -79,6 +79,8 @@ async def test_collect_reads_queue_timeouts_and_pause(session_factory, tmp_path)
     from tests.test_analysis_pipeline import config
 
     now = datetime.now(UTC)
+    # v4 서비스 확인은 HTTP라 이 테스트에서는 주소를 비워 '미설정'으로 둔다.
+    offline = config(ai_analysis_enabled=False, v4_analyze_url=None, v4_internal_token=None)
     async with session_factory() as s:
         for i in range(12):
             s.add(ProductRow(platform="kurly", product_id=f"p{i}", name="상품", url="https://x"))
@@ -115,7 +117,7 @@ async def test_collect_reads_queue_timeouts_and_pause(session_factory, tmp_path)
         await s.commit()
     (tmp_path / "review_data-20200101T000000Z.dump").write_text("x")
     async with session_factory() as s:
-        facts = await collect(s, config(), backup_dir=tmp_path, now=now)
+        facts = await collect(s, offline, backup_dir=tmp_path, now=now)
     assert facts["backlog_jobs"] == 11 and facts["recent_timeouts"] == 10
     assert facts["oldest_queued_seconds"] == 3 * 3600
     assert facts["seconds_since_last_done"] == 3600 and facts["v4_service"] == "disabled"
@@ -132,7 +134,7 @@ async def test_collect_reads_queue_timeouts_and_pause(session_factory, tmp_path)
         await set_paused(s, "analysis", True)
         await s.commit()
     async with session_factory() as s:
-        paused = report(await collect(s, config(), now=now))
+        paused = report(await collect(s, offline, now=now))
     # 멈춤은 알려 주지만 장애가 아니다. 시간 초과 경고는 그대로 남는다.
     assert [a["kind"] for a in paused["alerts"]] == ["analysis_paused", "timeouts"]
     assert not paused["ok"]

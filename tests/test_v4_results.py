@@ -4,8 +4,9 @@ import httpx
 import pytest
 
 from review_data.core import v4_client
+from review_data.core.settings import Settings
 from review_data.worker.analysis_worker import run_once
-from tests.test_analysis_pipeline import config, seed
+from tests.test_analysis_pipeline import seed
 from tests.v4_helpers import v4_response, v4_settings
 
 
@@ -70,7 +71,7 @@ async def test_analyze_sends_token_and_skips_blank_content():
 
 def test_v4_url_requires_token():
     with pytest.raises(ValueError):
-        config(v4_analyze_url="http://v4.invalid/v4/analyze")
+        Settings(_env_file=None, v4_analyze_url="http://v4.invalid/v4/analyze")
 
 
 async def test_progress_counts_filled_jobs_and_reports_service(session_factory, monkeypatch):
@@ -112,4 +113,5 @@ async def test_service_health_reports_unreachable():
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(down)) as client:
         assert (await v4_status.service_health(v4_settings(), client)) == {"state": "unreachable"}
-    assert (await v4_status.service_health(config())) == {"state": "disabled"}
+    # 분석을 끄고 주소를 비우면 확인하지 않는다.
+    assert (await v4_status.service_health(Settings(_env_file=None))) == {"state": "disabled"}
