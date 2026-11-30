@@ -7,14 +7,7 @@ MODEL, POLICY = "ptext-koelectra-v4.0", "text-first-v1"
 
 
 def v4_settings(**extra):
-    return config(
-        ai_contract_version="v4",
-        ai_model_version=MODEL,
-        ai_policy_version=POLICY,
-        v4_analyze_url="http://v4.invalid/v4/analyze",
-        v4_internal_token="secret",
-        **extra,
-    )
+    return config(ai_model_version=MODEL, ai_policy_version=POLICY, **extra)
 
 
 def v4_response(reviews, level="WARN"):

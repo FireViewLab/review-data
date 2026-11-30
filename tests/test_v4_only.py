@@ -19,7 +19,7 @@ from tests.v4_helpers import MODEL, POLICY, v4_settings
 from tests.v4_helpers import v4_response as _v4
 
 
-async def test_v4_contract_stores_v4_results_without_v3(session_factory, monkeypatch):
+async def test_worker_stores_v4_results_without_v3(session_factory, monkeypatch):
     settings = v4_settings()
     await seed(session_factory, settings)
     calls = []
@@ -83,12 +83,14 @@ async def test_v4_http_status_retryability(code, retryable):
     assert caught.value.kind == "http" and caught.value.retryable is retryable
 
 
-def test_v4_contract_needs_v4_url_not_stream_url():
-    base = {"_env_file": None, "ai_analysis_enabled": True, "ai_contract_version": "v4"}
+def test_analysis_needs_v4_url_and_token():
+    base = {"_env_file": None, "ai_analysis_enabled": True}
     ok = Settings(**base, v4_analyze_url="http://v4.invalid/v4/analyze", v4_internal_token="t")
-    assert ok.ai_stream_url is None
+    assert ok.v4_analyze_url == "http://v4.invalid/v4/analyze"
     with pytest.raises(ValueError):
-        Settings(**base, ai_stream_url="http://test.invalid/analyze")
+        Settings(**base)
+    with pytest.raises(ValueError):
+        Settings(**base, v4_analyze_url="http://v4.invalid/v4/analyze")
 
 
 async def _legacy_job_with_v4(factory):
