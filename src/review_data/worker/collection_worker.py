@@ -66,6 +66,8 @@ class _Collected:
     reviews: list[Review] | None = None
     # 리뷰 수집 상한. 받은 수가 이보다 적으면 상품의 리뷰를 전부 받은 것이다.
     review_limit: int | None = None
+    # 수집기가 알린 완료 여부(BaseCollector.reviews_complete). None 은 모름이다.
+    reviews_complete: bool | None = None
     errors: list[str] = field(default_factory=list)
     failure_kinds: list[str] = field(default_factory=list)
 
@@ -292,6 +294,7 @@ async def _collect(
                 collected.reviews = await collector.get_reviews(
                     claim.product_id, limit=collected.review_limit
                 )
+                collected.reviews_complete = collector.reviews_complete
             except CollectorError as exc:
                 collected.failure_kinds.append(failure_kind(exc))
                 collected.errors.append(f"review: {exc}")
@@ -304,6 +307,19 @@ async def _collect(
             "[%s/%s] collector 실행 중 예상치 못한 오류", claim.platform, claim.product_id
         )
     return collected
+
+
+def _received_all_reviews(collected: _Collected) -> bool:
+    """이번 수집이 상품의 리뷰를 전부 받았는지. 그래야 안 보인 기존 리뷰를 '빠짐'으로 본다.
+
+    상품 정보를 못 받았으면 차단일 수 있어 아니라고 본다. 수집기가 완료 여부를 알리면
+    그대로 따르고, 알리지 않으면 상한보다 적게 왔을 때 전부 받은 것으로 본다.
+    """
+    if collected.product is None or collected.reviews is None:
+        return False
+    if collected.reviews_complete is not None:
+        return collected.reviews_complete
+    return collected.review_limit is not None and len(collected.reviews) < collected.review_limit
 
 
 async def _persist(
@@ -346,13 +362,7 @@ async def _persist(
                     return product_status, "failed", [*errors, "수집 작업 소유권 상실"]
                 reviews = ReviewRepository(session)
                 await reviews.upsert_many(claim.platform, claim.product_id, collected.reviews)
-                # 상품 정보까지 받았고 리뷰가 상한보다 적게 왔다면 전부 받은 것이므로, 이번에
-                # 없는 기존 리뷰는 플랫폼에서 지워졌을 가능성이 높다.
-                if (
-                    collected.product is not None
-                    and collected.review_limit is not None
-                    and len(collected.reviews) < collected.review_limit
-                ):
+                if _received_all_reviews(collected):
                     await reviews.mark_missing(
                         claim.platform,
                         claim.product_id,
