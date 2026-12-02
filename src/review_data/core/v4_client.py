@@ -9,6 +9,10 @@ from dataclasses import dataclass
 import httpx
 
 LEVELS = frozenset({"SAFE", "WARN", "DANGER"})
+# 계약 v2.1: 등급은 정책 지수 구간에서 정해진다. 구간 사이(39~40, 69~70)는 나오지 않는다.
+LEVEL_BANDS = {"SAFE": (70.0, 100.0), "WARN": (40.0, 69.0), "DANGER": (0.0, 39.0)}
+# 텍스트 점수는 round((1 - 확률) * 100)이다. 반올림 방식 차이로 1점까지 어긋날 수 있다.
+SCORE_TOLERANCE = 1
 
 
 class V4Error(Exception):
@@ -62,6 +66,11 @@ def parse(data: dict, expected_ids: set[str]) -> V4Response:
             or not 0 <= r.text_score <= 100
         ):
             raise V4Error(f"v4 결과 값이 범위를 벗어났습니다: {r.review_id}")
+        low, high = LEVEL_BANDS[r.level]
+        if not low <= r.policy_index <= high:
+            raise V4Error(f"v4 등급과 정책 지수 구간이 맞지 않습니다: {r.review_id}")
+        if abs(r.text_score - (1 - r.text_probability) * 100) > SCORE_TOLERANCE + 0.5:
+            raise V4Error(f"v4 텍스트 점수와 확률이 맞지 않습니다: {r.review_id}")
     return response
 
 
