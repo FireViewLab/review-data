@@ -1,0 +1,35 @@
+{
+  "contract": "data-ai-v4",
+  "version": "2.1",
+  "endpoint": {"method": "POST", "path": "/v4/analyze", "auth_header": "X-Internal-Token", "max_reviews": 500},
+  "health": {"method": "GET", "path": "/health", "auth": false, "fields": ["status", "model_version", "policy_version"]},
+  "request": {
+    "platform": "kurly",
+    "product_id": "contract-product",
+    "reviews": [
+      {"review_id": "r-safe", "content": "포장이 꼼꼼하고 배송도 빨라서 만족했어요."},
+      {"review_id": "r-warn", "content": "좋아요 좋아요 최고예요 강력 추천합니다 꼭 사세요"},
+      {"review_id": "r-danger", "content": "인생템 무조건 사세요 후회 없어요 최고 최고 최고"}
+    ]
+  },
+  "response": {
+    "platform": "kurly",
+    "product_id": "contract-product",
+    "model_version": "ptext-koelectra-v4.0",
+    "policy_version": "text-first-v1",
+    "results": [
+      {"review_id": "r-safe", "text_probability": 0.04937, "text_score": 95, "policy_index": 94.7, "level": "SAFE"},
+      {"review_id": "r-warn", "text_probability": 0.5, "text_score": 50, "policy_index": 55.3, "level": "WARN"},
+      {"review_id": "r-danger", "text_probability": 0.93, "text_score": 7, "policy_index": 20.1, "level": "DANGER"}
+    ]
+  },
+  "level_bands": {"SAFE": [70, 100], "WARN": [40, 69], "DANGER": [0, 39]},
+  "text_score_tolerance": 1,
+  "errors": [
+    {"status": 401, "when": "토큰 없음 또는 틀림", "retryable": true},
+    {"status": 422, "when": "review_id 중복, 500건 초과, 필드 누락", "retryable": false},
+    {"status": 503, "when": "모델 미설정", "retryable": true},
+    {"status": 429, "when": "과부하", "retryable": true},
+    {"status": 500, "when": "서버 오류", "retryable": true}
+  ]
+}
