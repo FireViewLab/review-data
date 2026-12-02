@@ -210,6 +210,8 @@ class MusinsaCollector(BaseCollector):
         reviews: list[Review] = []
         page_size = max(min(limit, REVIEW_PAGE_SIZE_MAX), 1)
         page = 0
+        # 끝 페이지를 확인한 경우에만 True 로 바꾼다. 상한에 걸리거나 빈 페이지로 멈추면 False.
+        self.reviews_complete = False
 
         while len(reviews) < limit:
             response = await self.client.get(
@@ -228,7 +230,11 @@ class MusinsaCollector(BaseCollector):
             response.raise_for_status()
             payload = response.json()["data"]
             batch = payload.get("list", [])
+            total_pages = (payload.get("page") or {}).get("totalPages")
             if not batch:
+                # 첫 페이지가 비었고 전체 페이지도 0이면 리뷰가 없는 상품이다. 그 밖의 빈
+                # 페이지는 도중에 끊긴 것일 수 있다.
+                self.reviews_complete = page == 0 and total_pages == 0
                 break
 
             for item in batch:
@@ -237,8 +243,9 @@ class MusinsaCollector(BaseCollector):
                     reviews.append(review)
 
             page += 1
-            total_pages = payload.get("page", {}).get("totalPages", page)
-            if page >= total_pages:
+            if total_pages is None or page >= total_pages:
+                # 전체 페이지 수를 모르면 끝까지 받았는지 알 수 없다.
+                self.reviews_complete = total_pages is not None and len(reviews) <= limit
                 break
             await self.polite_wait()
 

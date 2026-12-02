@@ -45,6 +45,13 @@ class BaseCollector(ABC):
     예: ("elevenst_api_key",)
     없으면 collector 생성 시점에 MissingCredentialError 가 발생합니다."""
 
+    reviews_complete: bool | None = None
+    """마지막 get_reviews 가 상품의 리뷰를 끝 페이지까지 받았는지.
+
+    True 는 끝까지 받음, False 는 상한·빈 페이지 등으로 도중에 멈춤, None 은 모름이다.
+    워커는 False 일 때 이번에 안 보인 기존 리뷰를 '빠짐'으로 표시하지 않는다.
+    """
+
     def __init__(self, settings: Settings | None = None) -> None:
         # settings 를 주입받을 수 있게 해두면 테스트와 본 서버 이식이 쉬워집니다.
         self.settings = settings or get_settings()
