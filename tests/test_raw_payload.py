@@ -69,3 +69,53 @@ async def test_raw_payload_is_stored_kept_and_does_not_invalidate_cache(session)
     # 원본을 넘기지 않는 경로는 기존 원본을 지우지 않는다.
     await repo.upsert_many("test", "p", [review.model_copy(update={"raw_payload": None})])
     assert await session.scalar(select(ReviewRow.raw_payload)) == {"isRepurchase": False}
+
+
+def test_sanitize_drops_reply_text_but_keeps_reply_metadata():
+    # 운영 응답 모양을 본뜬 합성 데이터. 답글 본문만 빠지고 번호·시각은 남는다.
+    kurly = {
+        "no": 1,
+        "type": "NORMAL",
+        "contentsProductName": "상품",
+        "comments": [
+            {"no": 7, "contents": "김*수 고객님 감사합니다", "registeredAt": "2026-11-01"}
+        ],
+    }
+    assert sanitize(kurly, "본문")["comments"] == [{"no": 7, "registeredAt": "2026-11-01"}]
+    assert sanitize(kurly, "본문")["contentsProductName"] == "상품"
+
+    naver = {
+        "id": 1,
+        "reviewContentClassType": "TEXT",
+        "reviewComments": [
+            {
+                "commentId": 3,
+                "commentContent": "홍길동님 감사합니다",
+                "unescapeCommentContent": "홍길동님 감사합니다",
+                "createDate": "2026-11-01",
+            }
+        ],
+    }
+    cleaned = sanitize(naver, "본문")
+    assert cleaned["reviewComments"] == [{"commentId": 3, "createDate": "2026-11-01"}]
+    assert cleaned["reviewContentClassType"] == "TEXT"
+
+
+def test_sanitize_masks_contact_inside_strings_but_keeps_ids_and_urls():
+    raw = {
+        "eventTitle": "문의 help@example.com 또는 010-1234-5678",
+        "memo": ["연락 010 9876 5432"],
+        "imagePath": "/review/2026/01012345678/a.jpg",
+        "legacyGoodsNumber": "A010123456789",
+    }
+    assert sanitize(raw, "본문") == {
+        "eventTitle": "문의 [email] 또는 [phone]",
+        "memo": ["연락 [phone]"],
+        "imagePath": "/review/2026/01012345678/a.jpg",
+        "legacyGoodsNumber": "A010123456789",
+    }
+
+
+def test_sanitize_drops_buyer_and_login_keys():
+    raw = {"buyerName": "홍*동", "customerNo": 1, "loginId": "id", "uid": "u", "mbrNo": 2, "ok": 1}
+    assert sanitize(raw, "본문") == {"ok": 1}

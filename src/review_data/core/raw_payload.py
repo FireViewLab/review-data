@@ -11,9 +11,21 @@ from typing import Any
 
 # 키 이름에 이 조각이 들어가면 값 전체(하위 객체 포함)를 버린다.
 _IDENTITY_KEY = re.compile(
-    r"nick|writer|reviewer|owner|member|profile|user|author|email|phone|mobile|birth|address|^ip$|account|order_?(no|id|num)",
+    r"nick|writer|reviewer|owner|member|profile|user|author|email|phone|mobile|birth|address|^ip$|account|order_?(no|id|num)"
+    r"|buyer|customer|login|^uid$|^mbr|cust_?(no|id)",
     re.IGNORECASE,
 )
+
+# 리뷰 본문이 아닌 자유 글(판매자 답글·댓글 본문). 고객 이름을 부르는 경우가 있어 버린다.
+# 답글 번호·작성 시각은 남으므로 답글이 있었는지는 알 수 있다.
+_FREE_TEXT_KEY = re.compile(
+    r"^(contents?|(unescape)?comment_?content|reply_?content|answer)$", re.I
+)
+
+# 다른 문자열 값 안의 연락처는 가린다. 이미지 경로·상품번호의 숫자열과 헷갈리지 않게 휴대폰 번호는
+# 구분자가 있는 꼴만 본다.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE = re.compile(r"(?<!\d)01[016789][-. ]\d{3,4}[-. ]\d{4}(?!\d)")
 
 # 저장 상한. 이보다 크면 비정상 응답으로 보고 남기지 않는다.
 MAX_BYTES = 32_000
@@ -25,6 +37,7 @@ def _clean(value: Any, content: str) -> Any:
             k: _clean(v, content)
             for k, v in value.items()
             if not _IDENTITY_KEY.search(str(k))
+            and not _FREE_TEXT_KEY.match(str(k))
             and not (isinstance(v, str) and v.strip() == content)
         }
     if isinstance(value, list):
@@ -32,7 +45,7 @@ def _clean(value: Any, content: str) -> Any:
             _clean(v, content) for v in value if not (isinstance(v, str) and v.strip() == content)
         ]
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _PHONE.sub("[phone]", _EMAIL.sub("[email]", value.replace("\x00", "")))
     return value
 
 
