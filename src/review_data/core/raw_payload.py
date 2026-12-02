@@ -11,7 +11,8 @@ from typing import Any
 
 # 키 이름에 이 조각이 들어가면 값 전체(하위 객체 포함)를 버린다.
 _IDENTITY_KEY = re.compile(
-    r"nick|writer|reviewer|owner|member|profile|user|author|email|phone|mobile|birth|address|^ip$|account|order_?(no|id|num)",
+    r"nick|writer|reviewer|owner|member|profile|user|author|email|phone|mobile|birth|address|^ip$|account|order_?(no|id|num)"
+    r"|buyer|customer|login|^uid$|^mbr|cust_?(no|id)",
     re.IGNORECASE,
 )
 
