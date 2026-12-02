@@ -215,8 +215,11 @@ async def test_product_description_images_from_saved_page():
     assert product.description_images == [
         f"https://worksby00.cafe24.com/SEOULAPE/{path}.jpg"
         for path in [
-            "TOP/SA26SS03", "MODEL/SA26SS03", "INFLU/SA26SS03",
-            "INFO/SA26SS0301", "DETAIL/SA26SS0301",
+            "TOP/SA26SS03",
+            "MODEL/SA26SS03",
+            "INFLU/SA26SS03",
+            "INFO/SA26SS0301",
+            "DETAIL/SA26SS0301",
         ]
     ]
 
@@ -235,7 +238,8 @@ async def test_product_description_normalizes_text_and_image_urls():
 
     assert product.description_text == "상품 소개 부드러운 소재 입니다."
     assert product.description_images == [
-        "https://images.example.com/a.jpg", "https://www.musinsa.com/detail/b.jpg",
+        "https://images.example.com/a.jpg",
+        "https://www.musinsa.com/detail/b.jpg",
     ]
 
 
@@ -254,3 +258,48 @@ def test_description_limits_and_extra_images():
 @pytest.mark.parametrize("html", [None, "", " \n ", "<p></p>"])
 def test_empty_description(html):
     assert parse_description(html, "https://example.com/products/1") == (None, [])
+
+
+async def _collect_with_pages(pages: list[dict], limit: int = 50) -> MusinsaCollector:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": pages[int(request.url.params["page"])]})
+
+    collector = MusinsaCollector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector.polite_wait = lambda: _noop()
+    try:
+        await collector.get_reviews("7217502", limit=limit)
+    finally:
+        await collector._client.aclose()
+    return collector
+
+
+def _page(start: int, size: int, total_pages: int | None) -> dict:
+    items = [{**REVIEW_ITEM, "no": start + i} for i in range(size)]
+    return {"list": items, "page": {} if total_pages is None else {"totalPages": total_pages}}
+
+
+async def test_reviews_complete_when_last_page_reached():
+    collector = await _collect_with_pages([_page(0, 20, 2), _page(20, 5, 2)])
+    assert collector.reviews_complete is True
+
+
+async def test_reviews_complete_for_product_without_reviews():
+    collector = await _collect_with_pages([{"list": [], "page": {"totalPages": 0}}])
+    assert collector.reviews_complete is True
+
+
+@pytest.mark.parametrize(
+    "pages,limit",
+    [
+        # 전체 3페이지인데 두 번째 페이지가 비어 돌아왔다.
+        ([_page(0, 20, 3), {"list": [], "page": {"totalPages": 3}}], 50),
+        # 상한에 걸려 멈췄다.
+        ([_page(0, 20, 5), _page(20, 20, 5)], 30),
+        # 전체 페이지 수를 알려주지 않았다.
+        ([_page(0, 20, None)], 50),
+    ],
+)
+async def test_reviews_incomplete_when_stopped_early(pages, limit):
+    collector = await _collect_with_pages(pages, limit=limit)
+    assert collector.reviews_complete is False
