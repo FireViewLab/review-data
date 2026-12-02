@@ -262,6 +262,21 @@ class MusinsaCollector(BrowserCollector):
 - `GET /api/v1/analysis-jobs/{job_id}`로 작업 상태를 조회한다. 조회 API에는 `X-Internal-Token`이 필요하다.
 - 본문이 빈 리뷰는 v4가 판단하지 않아 결과가 없다. 값 없음은 `null`이며 0점과 구분한다.
 
+#### Data↔AI 계약 v2.1
+
+예시는 `tests/fixtures/v4_contract.json`이고 AI 서버 저장소도 같은 파일로 테스트한다.
+
+| 항목 | 내용 |
+|---|---|
+| 요청 | `POST /v4/analyze`, `X-Internal-Token` 필요. `{platform, product_id, reviews: [{review_id, content}]}`, 최대 500건, `review_id` 중복 불가. 본문이 빈 리뷰는 보내지 않는다 |
+| 응답 | `{platform, product_id, model_version, policy_version, results: [{review_id, text_probability, text_score, policy_index, level}]}`. 리뷰 식별자는 요청과 같아야 한다 |
+| 등급 | `level`은 `policy_index` 구간에서 정한다. SAFE 70~100, WARN 40~69, DANGER 0~39 |
+| 점수 | `text_score = round((1 - text_probability) * 100)`. 반올림 차이로 1점까지 허용한다 |
+| 상태 확인 | `GET /health`(토큰 없음): `{status, model_version, policy_version}` |
+| 오류 | 401·403·404·408·429·5xx·연결 실패·시간 초과는 다시 보낸다. 422는 다시 보내지 않는다 |
+
+Data는 계약에 맞지 않는 응답을 저장하지 않고 응답 검증 실패로 기록한다.
+
 기본 `AI_ANALYSIS_ENABLED=false`다. 서버 `.env`에 `V4_ANALYZE_URL`(예: `https://ai.re-view.kr/v4/analyze`),
 `V4_INTERNAL_TOKEN`, `AI_MODEL_VERSION=ptext-koelectra-v4.0`·`AI_POLICY_VERSION=text-first-v1`을 설정하고
 `AI_ANALYSIS_ENABLED=true`로 전환한다. AI 서버가 CPU라 `ANALYSIS_CONCURRENCY=1`, `V4_TIMEOUT_SECONDS=300`으로 둔다.
