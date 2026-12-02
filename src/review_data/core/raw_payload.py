@@ -22,6 +22,11 @@ _FREE_TEXT_KEY = re.compile(
     r"^(contents?|(unescape)?comment_?content|reply_?content|answer)$", re.I
 )
 
+# 다른 문자열 값 안의 연락처는 가린다. 이미지 경로·상품번호의 숫자열과 헷갈리지 않게 휴대폰 번호는
+# 구분자가 있는 꼴만 본다.
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE = re.compile(r"(?<!\d)01[016789][-. ]\d{3,4}[-. ]\d{4}(?!\d)")
+
 # 저장 상한. 이보다 크면 비정상 응답으로 보고 남기지 않는다.
 MAX_BYTES = 32_000
 
@@ -40,7 +45,7 @@ def _clean(value: Any, content: str) -> Any:
             _clean(v, content) for v in value if not (isinstance(v, str) and v.strip() == content)
         ]
     if isinstance(value, str):
-        return value.replace("\x00", "")
+        return _PHONE.sub("[phone]", _EMAIL.sub("[email]", value.replace("\x00", "")))
     return value
 
 
