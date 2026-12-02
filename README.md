@@ -149,12 +149,27 @@ docker compose down             # 종료 (데이터는 볼륨에 남음, 지우�
 
 API 는 서버 안(127.0.0.1:8000)에만 열리고, 외부 요청은 Caddy 가 HTTPS 로 받아 넘깁니다. 인증서 발급·갱신은 자동입니다.
 
+배포 뒤 확인:
+
+```bash
+cd ~/review-data
+docker compose ps                                        # api, worker, analysis-worker 가 running/healthy
+docker compose exec -T analysis-worker crawler ops-check # 문제가 없으면 종료 코드 0
+```
+
+`/status` AI 분석 탭에서 v4 서비스 상태와 분석 대기열이 줄어드는지 본다. 마이그레이션이 있는 릴리스는
+`docker compose exec -T api alembic current`로 head 인지 확인한다.
+
 문제가 생기면 서버에서 이전 커밋 이미지로 되돌립니다.
 
 ```bash
 cd ~/review-data
 IMAGE=ghcr.io/fireviewlab/review-data:<이전 커밋 해시> docker compose up -d --no-build
 ```
+
+v4 서비스가 이상하면 분석 요청만 멈춘다. 대기열과 저장된 결과는 그대로 남고, 다시 시작하면 이어서 처리한다.
+`/status`에 로그인해 운영 제어 버튼을 쓰거나 같은 인증으로 `POST /api/pipeline/analysis/pause`(`resume`)를 부른다. 수집도 같은 방식으로
+`/api/pipeline/collection/pause`로 멈춘다.
 
 ## 테스트
 
