@@ -365,6 +365,9 @@ class AblyCollector(BrowserCollector):
             return []
 
         url = PRODUCT_URL.format(product_id=product_id)
+        # 공개 요약 리뷰 몇 건만 받으므로 상품의 리뷰를 끝까지 받은 적이 없다. 상한보다
+        # 적게 와도 요약에 없는 기존 리뷰를 빠짐으로 보지 않게 한다.
+        self.reviews_complete = False
         async with self.page() as page:
             review_future = self._capture_review_summary(page, product_id)
             await self._open_page(page, url)
