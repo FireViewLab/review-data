@@ -335,6 +335,8 @@ class GmarketCollector(BrowserCollector):
         reviews: list[Review] = []
         seen: set[str] = set()
         url = PRODUCT_URL.format(product_id=product_id)
+        # 전체 페이지를 상한 안에서 모두 받았다고 확인한 경우에만 True 로 바꾼다.
+        self.reviews_complete = False
 
         async with self.page() as page:
             await self._load_page(page, url, "h1")
@@ -348,6 +350,7 @@ class GmarketCollector(BrowserCollector):
             first_page = self._parse_review_page(product_id, shell_html)
             if not first_page:
                 if total_pages == 0 or _has_empty_marker(shell_html, _REVIEW_EMPTY_MARKERS):
+                    self.reviews_complete = True
                     return []
                 raise ParseError(f"{self.platform}: 상품평 응답에서 상품평 행을 찾지 못했습니다.")
             self._append_unique(reviews, seen, first_page, limit)
@@ -357,6 +360,7 @@ class GmarketCollector(BrowserCollector):
                     f"{self.platform}: 상품평 응답에서 전체 페이지 수를 찾지 못했습니다."
                 )
 
+            last_read = 1
             for page_number in range(2, (total_pages or 1) + 1):
                 if len(reviews) >= limit:
                     break
@@ -372,6 +376,12 @@ class GmarketCollector(BrowserCollector):
                 added = self._append_unique(reviews, seen, page_reviews, limit)
                 if added == 0:
                     break
+                last_read = page_number
+
+            # 상한과 같은 수면 마지막 페이지를 잘랐을 수 있어 끝까지 받았다고 보지 않는다.
+            self.reviews_complete = (
+                total_pages is not None and last_read >= total_pages and len(reviews) < limit
+            )
 
         return reviews
 
