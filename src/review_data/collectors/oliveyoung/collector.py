@@ -157,6 +157,8 @@ class OliveyoungCollector(BaseCollector):
         seen: set[str] = set()
         cursor_id: int | None = None
         cursor_score: float | None = None
+        # 다음 페이지가 없다고 확인한 경우에만 True 로 바꾼다. 상한·빈 페이지·커서 없음은 False.
+        self.reviews_complete = False
 
         while len(reviews) < limit:
             body: dict = {
@@ -174,18 +176,25 @@ class OliveyoungCollector(BaseCollector):
 
             items = data.get("goodsReviewList") or []
             if not items:
+                # 첫 페이지가 비었고 다음 페이지도 없으면 리뷰가 없는 상품이다. 그 밖의 빈
+                # 페이지는 도중에 끊긴 것일 수 있다.
+                self.reviews_complete = cursor_id is None and data.get("hasNext") is False
                 break
 
-            for item in items:
+            stopped_mid_page = False
+            for index, item in enumerate(items):
                 review = self._parse_review(product_id, item)
                 if review is None or review.review_id in seen:
                     continue
                 seen.add(review.review_id)
                 reviews.append(review)
                 if len(reviews) >= limit:
+                    stopped_mid_page = index < len(items) - 1
                     break
 
             if not data.get("hasNext"):
+                # 상한 때문에 이 페이지를 다 담지 못했으면 끝까지 받은 것이 아니다.
+                self.reviews_complete = data.get("hasNext") is False and not stopped_mid_page
                 break
             cursor_id = data.get("nextCursorId")
             cursor_score = data.get("nextCursorScore")
