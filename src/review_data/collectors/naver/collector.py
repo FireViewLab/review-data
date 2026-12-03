@@ -179,6 +179,15 @@ def parse_reviews(
     return reviews
 
 
+def reviews_page_complete(data: dict, reviews: list[Review], limit: int) -> bool:
+    """받은 리뷰 페이지가 상품 리뷰의 전부인지.
+
+    상품 화면에서는 첫 페이지만 받는다. 응답이 마지막 페이지라고 알리고, 상한으로 자르지
+    않았을 때만 끝까지 받은 것으로 본다. 상한과 같은 수면 잘렸을 수 있어 아니라고 본다.
+    """
+    return data.get("last") is True and len(reviews) < limit
+
+
 def parse_related(
     payloads: list[Any], *, channel_uid: str, store: str, exclude_product_no: str, limit: int
 ) -> list[str]:
@@ -252,10 +261,12 @@ class NaverCollector(BrowserCollector):
     async def get_reviews(self, product_id: str, limit: int = 50) -> list[Review]:
         if limit <= 0:
             return []
+        self.reviews_complete = False
         capture = await self._visit(product_id)
         if capture.reviews is None:
             total = ((capture.product or {}).get("reviewAmount") or {}).get("totalReviewCount")
             if total == 0:
+                self.reviews_complete = True
                 return []
             status = capture.review_error_status
             if status in (403, 429):
@@ -264,7 +275,9 @@ class NaverCollector(BrowserCollector):
                 )
             suffix = f" (HTTP {status})" if status else ""
             raise ParseError(f"[naver] 리뷰 목록을 받지 못했습니다{suffix}: {product_id}")
-        return parse_reviews(capture.reviews, product_id, limit, grouped=capture.grouped_reviews)
+        reviews = parse_reviews(capture.reviews, product_id, limit, grouped=capture.grouped_reviews)
+        self.reviews_complete = reviews_page_complete(capture.reviews, reviews, limit)
+        return reviews
 
     async def related_products(self, product_id: str, limit: int = 20) -> list[str]:
         if limit <= 0:
