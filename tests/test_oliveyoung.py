@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+import httpx
 import pytest
 
 from review_data.collectors.oliveyoung.collector import (
@@ -55,7 +56,10 @@ def test_parse_search_item():
     assert product.category == "마스크팩"
     assert product.review_count == 465003
     assert product.rating == 4.9
-    assert product.url == "https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo=A000000223414"
+    assert (
+        product.url
+        == "https://www.oliveyoung.co.kr/store/goods/getGoodsDetail.do?goodsNo=A000000223414"
+    )
     assert product.thumbnail_url.endswith("10/0000/0022/A000000223414117ko.jpg?l=ko")
 
 
@@ -97,3 +101,62 @@ def test_parse_review_without_content_is_skipped(content):
 
 async def test_reviews_limit_zero_returns_empty():
     assert await _collector().get_reviews("A1", limit=0) == []
+
+
+async def _noop() -> None:
+    return None
+
+
+async def _collect_with_pages(pages: list[dict], limit: int = 50) -> OliveyoungCollector:
+    """커서 순서대로 pages 를 돌려주는 가짜 리뷰 API 로 수집한다."""
+    calls = iter(pages)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"data": next(calls)})
+
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector.polite_wait = _noop
+    try:
+        await collector.get_reviews("A1", limit=limit)
+    finally:
+        await collector._client.aclose()
+    return collector
+
+
+def _page(start: int, size: int, has_next: bool | None) -> dict:
+    items = [{**REVIEW_ITEM, "reviewId": start + i} for i in range(size)]
+    page = {"goodsReviewList": items, "nextCursorId": start + size, "nextCursorScore": 1.0}
+    if has_next is not None:
+        page["hasNext"] = has_next
+    return page
+
+
+async def test_reviews_complete_when_no_next_page():
+    collector = await _collect_with_pages([_page(0, 10, True), _page(10, 3, False)])
+    assert collector.reviews_complete is True
+
+
+async def test_reviews_complete_for_product_without_reviews():
+    collector = await _collect_with_pages([{"goodsReviewList": [], "hasNext": False}])
+    assert collector.reviews_complete is True
+
+
+@pytest.mark.parametrize(
+    "pages,limit",
+    [
+        # 다음 페이지가 있다고 했는데 빈 페이지가 왔다.
+        ([_page(0, 10, True), {"goodsReviewList": [], "hasNext": False}], 50),
+        # 상한에 걸려 멈췄다.
+        ([_page(0, 10, True), _page(10, 10, True)], 15),
+        # 마지막 페이지지만 상한 때문에 일부만 담았다.
+        ([_page(0, 10, False)], 5),
+        # 다음 페이지 여부를 알려주지 않았다.
+        ([_page(0, 10, None)], 50),
+        # 다음 페이지가 있다는데 커서가 없다.
+        ([{**_page(0, 10, True), "nextCursorId": None}], 50),
+    ],
+)
+async def test_reviews_incomplete_when_stopped_early(pages, limit):
+    collector = await _collect_with_pages(pages, limit=limit)
+    assert collector.reviews_complete is False
