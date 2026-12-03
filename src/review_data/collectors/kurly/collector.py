@@ -520,6 +520,8 @@ class KurlyCollector(BaseCollector):
         seen_cursors: set[str] = set()
 
         after: str | None = None
+        # 다음 커서가 없다고 확인한 경우에만 True 로 바꾼다. 상한·빈 페이지·반복 커서는 False.
+        self.reviews_complete = False
 
         while len(reviews) < limit:
             page_size = min(
@@ -582,10 +584,15 @@ class KurlyCollector(BaseCollector):
                 )
 
             if not raw_reviews:
+                # 첫 페이지가 비었고 다음 커서도 없으면 리뷰가 없는 상품이다. 그 밖의 빈
+                # 페이지는 도중에 끊긴 것일 수 있다.
+                self.reviews_complete = after is None and not data.get("nextCursor")
                 break
 
+            stopped_mid_page = False
             for raw_review in raw_reviews:
                 if len(reviews) >= limit:
+                    stopped_mid_page = True
                     break
 
                 if not isinstance(raw_review, dict):
@@ -615,6 +622,8 @@ class KurlyCollector(BaseCollector):
                     next_after = str(cursor_value).strip() or None
 
             if next_after is None:
+                # 요청보다 많이 돌려줘 상한에서 끊었다면 끝까지 받은 것이 아니다.
+                self.reviews_complete = not stopped_mid_page
                 break
 
             if next_after == after or next_after in seen_cursors:

@@ -2,6 +2,7 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+import pytest
 
 from review_data.collectors.kurly.collector import KurlyCollector
 
@@ -147,3 +148,60 @@ async def test_product_without_description_defaults_to_empty() -> None:
         await collector._client.aclose()
     assert product.description_text is None
     assert product.description_images == []
+
+
+async def _noop() -> None:
+    return None
+
+
+async def _collect_with_pages(pages: list[dict], limit: int = 50) -> KurlyCollector:
+    """요청 순서대로 pages 를 돌려주는 가짜 리뷰 API 로 수집한다."""
+    calls = iter(pages)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": True, "data": next(calls)})
+
+    collector = KurlyCollector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector.polite_wait = _noop
+    try:
+        await collector.get_reviews("1001196970", limit=limit)
+    finally:
+        await collector._client.aclose()
+    return collector
+
+
+def _page(start: int, size: int, after: str | None) -> dict:
+    reviews = [
+        {"no": start + i, "contents": "신선하고 맛있어요", "registeredAt": "2026-11-01"}
+        for i in range(size)
+    ]
+    return {"reviews": reviews, "nextCursor": {"after": after} if after else None}
+
+
+async def test_reviews_complete_when_no_next_cursor() -> None:
+    collector = await _collect_with_pages([_page(0, 10, "c1"), _page(10, 3, None)])
+    assert collector.reviews_complete is True
+
+
+async def test_reviews_complete_for_product_without_reviews() -> None:
+    collector = await _collect_with_pages([{"reviews": [], "nextCursor": None}])
+    assert collector.reviews_complete is True
+
+
+@pytest.mark.parametrize(
+    ("pages", "limit"),
+    [
+        # 다음 커서가 있었는데 빈 페이지가 왔다.
+        ([_page(0, 10, "c1"), {"reviews": [], "nextCursor": None}], 50),
+        # 상한에 걸려 멈췄다.
+        ([_page(0, 10, "c1"), _page(10, 10, "c2")], 15),
+        # 요청보다 많이 돌려줘 마지막 페이지를 상한에서 끊었다.
+        ([_page(0, 10, None)], 5),
+        # 같은 커서가 반복됐다.
+        ([_page(0, 10, "c1"), _page(10, 10, "c1")], 50),
+    ],
+)
+async def test_reviews_incomplete_when_stopped_early(pages, limit) -> None:
+    collector = await _collect_with_pages(pages, limit=limit)
+    assert collector.reviews_complete is False
