@@ -24,6 +24,7 @@ from review_data.core.exceptions import (
     ParseError,
 )
 from review_data.core.models import Product, Review
+from review_data.core.raw_payload import sanitize
 
 SEARCH_URL = "https://m.a-bly.com/search"
 PRODUCT_URL = "https://m.a-bly.com/goods/{product_id}"
@@ -523,6 +524,7 @@ class AblyCollector(BrowserCollector):
             option=None,
             images=images,
             helpful_count=None,
+            raw_payload=sanitize(item, content),
         )
 
     @staticmethod
