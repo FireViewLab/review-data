@@ -85,4 +85,8 @@ def from_html(element: Any, content: str, skip: str) -> dict | None:
         text = tag.get_text(" ", strip=True)
         if text and len(text) <= LABEL_MAX_CHARS and text not in labels:
             labels.append(text)
-    return sanitize({"attributes": attrs, "labels": labels}, content)
+    payload = sanitize({"attributes": attrs, "labels": labels}, content)
+    # 식별 키를 빼고 나니 남은 것이 없으면 저장하지 않는다.
+    if payload is None or not any(payload.values()):
+        return None
+    return payload
