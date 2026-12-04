@@ -5,7 +5,7 @@ from sqlalchemy import select, update
 from review_data.core.db.models import ProductRow, ReviewRow
 from review_data.core.db.repository import ProductRepository, ReviewRepository
 from review_data.core.models import Product, Review
-from review_data.core.raw_payload import MAX_BYTES, sanitize
+from review_data.core.raw_payload import MAX_BYTES, from_html, sanitize
 
 
 def test_sanitize_drops_identity_keys_and_duplicate_content():
@@ -119,3 +119,32 @@ def test_sanitize_masks_contact_inside_strings_but_keeps_ids_and_urls():
 def test_sanitize_drops_buyer_and_login_keys():
     raw = {"buyerName": "홍*동", "customerNo": 1, "loginId": "id", "uid": "u", "mbrNo": 2, "ok": 1}
     assert sanitize(raw, "본문") == {"ok": 1}
+
+
+HTML_REVIEW = """
+<li class="review" data-review-seq="77" data-member-no="123" data-photo-yn="Y" title="x">
+  <div class="writer"><span>홍*동</span><em>VIP</em></div>
+  <em>한달 사용</em><span>구매확정</span><span>구매확정</span>
+  <p><span>생각보다 튼튼하고 좋아요</span></p>
+  <strong>이 문구는 배지라고 보기에는 너무 길어서 남기지 않는다</strong>
+</li>
+"""
+
+
+def test_from_html_keeps_badges_and_data_attributes_without_writer():
+    from bs4 import BeautifulSoup
+
+    element = BeautifulSoup(HTML_REVIEW, "lxml").select_one("li")
+    payload = from_html(element, "생각보다 튼튼하고 좋아요", skip=".writer")
+    # 작성자 영역·회원 번호·본문·긴 문구는 빠지고, 같은 배지는 한 번만 남는다.
+    assert payload == {
+        "attributes": {"data-review-seq": "77", "data-photo-yn": "Y"},
+        "labels": ["한달 사용", "구매확정"],
+    }
+
+
+def test_from_html_without_anything_to_keep_is_none():
+    from bs4 import BeautifulSoup
+
+    element = BeautifulSoup("<li><span>본문</span></li>", "lxml").select_one("li")
+    assert from_html(element, "본문", skip=".writer") is None
