@@ -23,10 +23,13 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from review_data.core.browser import BrowserCollector
 from review_data.core.exceptions import AccessBlockedError, ParseError
 from review_data.core.models import Product, Review
+from review_data.core.raw_payload import from_html
 
 SEARCH_URL = "https://www.gmarket.co.kr/n/search"
 PRODUCT_URL = "https://item.gmarket.co.kr/Item?goodsCode={product_id}"
 REVIEW_SHELL_PATH = "/Review"
+# 리뷰 원본에서 뺄 영역: 작성자·작성일, 사용자가 쓴 제목과 본문.
+_RAW_SKIP = "dl.writer-info, .comment-tit, .con"
 REVIEW_TEXT_PATH = "/Review/Text"
 
 REVIEW_PAGE_SIZE = 10
@@ -458,6 +461,7 @@ class GmarketCollector(BrowserCollector):
                     author=author,
                     written_at=written_at,
                     option=option,
+                    raw_payload=from_html(row, content, skip=_RAW_SKIP),
                 )
             )
         return reviews

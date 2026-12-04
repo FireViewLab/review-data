@@ -73,3 +73,32 @@ async def test_product_without_reviews_is_complete():
 async def test_reviews_incomplete_when_stopped_early(pages, total_pages, limit):
     collector = await _collect(pages, total_pages, limit=limit)
     assert collector.reviews_complete is False
+
+
+ROW_WITH_BADGES = """
+<table><tbody><tr data-review-type="premium">
+  <td class="comment-content">
+    <p class="comment-tit"><span>짧은 제목</span></p>
+    <span class="badge">프리미엄 상품평</span><em>한달 사용</em>
+    <p class="pd-tit">01_블랙</p>
+    <p class="con"><span>늘 쓰던 제품이에요</span></p>
+  </td>
+  <td class="info"><dl class="writer-info">
+    <dt>작성자 :</dt><dd><span>jsy****</span></dd><dt>등록일 :</dt><dd>2026.08.31</dd>
+  </dl></td>
+</tr></tbody></table>
+"""
+
+
+def test_raw_payload_keeps_badges_without_writer_title_or_body():
+    (review,) = GmarketCollector()._parse_review_page("1", ROW_WITH_BADGES)
+    assert review.raw_payload == {
+        "attributes": {"data-review-type": "premium"},
+        "labels": ["프리미엄 상품평", "한달 사용"],
+    }
+
+
+def test_row_without_badges_stores_no_raw_payload():
+    html = '<table><tr><td class="comment-content"><p class="con">굿</p></td></tr></table>'
+    (review,) = GmarketCollector()._parse_review_page("1", html)
+    assert review.raw_payload is None
