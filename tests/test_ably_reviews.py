@@ -42,3 +42,22 @@ async def test_worker_does_not_treat_short_summary_as_complete():
         reviews_complete=collector.reviews_complete,
     )
     assert _received_all_reviews(collected) is False
+
+
+def test_raw_payload_keeps_review_fields_without_identity():
+    item = {
+        "sno": 9,
+        "contents": "핏이 예뻐요",
+        "images": ["https://img/1.jpg"],
+        "goods_option": "블랙 / M",
+        "eval_values": {"size": "정사이즈"},
+        "user_name": "김*희",
+        "profile_image": "https://img/profile.jpg",
+    }
+    review = AblyCollector()._parse_review(item, "123")
+    assert review.raw_payload == {
+        "sno": 9,
+        "images": ["https://img/1.jpg"],
+        "goods_option": "블랙 / M",
+        "eval_values": {"size": "정사이즈"},
+    }
