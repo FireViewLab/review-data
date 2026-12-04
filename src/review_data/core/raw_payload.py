@@ -61,3 +61,28 @@ def sanitize(payload: Any, content: str) -> dict | None:
     except (TypeError, ValueError):
         return None
     return cleaned if size <= MAX_BYTES else None
+
+
+# HTML 리뷰에서 배지로 볼 짧은 문구의 최대 길이. 이보다 길면 본문·답글일 수 있어 남기지 않는다.
+LABEL_MAX_CHARS = 20
+
+
+def from_html(element: Any, content: str, skip: str) -> dict | None:
+    """HTML 리뷰 요소의 data 속성과 짧은 표시 문구(구매 확정·한달 사용 같은 배지)를 남긴다.
+
+    HTML 수집기에는 원본 객체가 없어 이것을 원본으로 저장한다. skip 은 작성자 영역 CSS
+    선택자로, 그 안의 문구는 식별 정보라 뺀다.
+    """
+    skipped = set()
+    for area in element.select(skip):
+        skipped.add(id(area))
+        skipped.update(id(tag) for tag in area.find_all(True))
+    attrs = {k: v for k, v in element.attrs.items() if k.startswith("data-")}
+    labels: list[str] = []
+    for tag in element.select("em, span, strong, i, b"):
+        if id(tag) in skipped:
+            continue
+        text = tag.get_text(" ", strip=True)
+        if text and len(text) <= LABEL_MAX_CHARS and text not in labels:
+            labels.append(text)
+    return sanitize({"attributes": attrs, "labels": labels}, content)
