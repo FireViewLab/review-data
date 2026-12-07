@@ -3,6 +3,7 @@
 판정 규칙은 순수 함수(evaluate)로 두고, DB·HTTP·파일에서 값을 모으는 일(collect)과 나눈다.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -126,3 +127,44 @@ def report(facts: dict, limits: Thresholds = DEFAULT_THRESHOLDS) -> dict:
         "alerts": alerts,
         "facts": facts,
     }
+
+
+# 서버 cron은 10분마다 돈다. 두 번 넘게 빠지면 점검이 멈춘 것으로 본다.
+RESULT_STALE_SECONDS = 30 * 60
+
+
+def last_result(path: Path, now: datetime | None = None) -> dict:
+    """cron이 남긴 마지막 점검 결과를 화면용으로 줄인다. 경고의 kind와 message만 싣는다.
+
+    state: missing(파일 없음), unreadable(결과 줄 없음), stale(오래됨), alerts, ok.
+    파일 시각을 점검 시각으로 쓴다. 출력 앞뒤에 다른 줄이 섞여도 마지막 결과 줄만 읽는다.
+    """
+    now = now or datetime.now(UTC)
+    try:
+        checked = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return {"state": "missing", "checked_at": None, "alerts": []}
+    except OSError:
+        return {"state": "unreadable", "checked_at": None, "alerts": []}
+    result = None
+    for line in reversed(lines):
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("alerts"), list):
+            result = parsed
+            break
+    if result is None:
+        return {"state": "unreadable", "checked_at": checked.isoformat(), "alerts": []}
+    alerts = [
+        {"kind": str(a.get("kind")), "message": str(a.get("message"))}
+        for a in result["alerts"]
+        if isinstance(a, dict) and a.get("kind") not in INFO_KINDS
+    ]
+    if (now - checked).total_seconds() > RESULT_STALE_SECONDS:
+        state = "stale"
+    else:
+        state = "alerts" if alerts else "ok"
+    return {"state": state, "checked_at": checked.isoformat(), "alerts": alerts}

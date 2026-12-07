@@ -364,6 +364,8 @@ EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh rev
 
 `crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
 
+서버 cron은 10분마다 이 출력을 `logs/ops-check.last`에 남기고, API 컨테이너는 `logs/`를 읽기 전용으로 붙여 `/status` 개요 경고에 보여 준다(경로는 `OPS_CHECK_RESULT_PATH`). 화면에는 경고 문구만 싣고 판정 값은 싣지 않는다. 파일이 30분 넘게 바뀌지 않았거나 결과 줄이 없으면 그것도 경고로 보이고, 파일이 없으면(로컬 실행) 아무것도 보이지 않는다. `analysis_paused`는 화면이 따로 보여 주므로 넣지 않는다.
+
 ### 운영 대시보드
 
 `/status`에서 서버 자원, 수집·분석 큐, 워커 생존 상태, 상품별 리뷰와 AI 요청·저장 결과를 확인한다. Data 서버 `INTERNAL_TOKEN`으로 로그인하며 10초마다 갱신한다. [표시 기준과 인증](docs/projects/review-data/specs/2026-10-09-status-dashboard.md)을 참고한다.

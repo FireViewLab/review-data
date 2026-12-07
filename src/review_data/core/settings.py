@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # /status 로그인을 Spring 계정으로 대행할 때 호출하는 로그인 URL. 비우면 내부 토큰
     # 로그인만 쓴다. 예: https://api.re-view.kr/api/auth/login
     spring_auth_login_url: str | None = None
+    # 서버 cron이 `crawler ops-check` 출력을 남기는 파일. /status가 읽어 경고로 보여 준다.
+    # 상대 경로는 실행 폴더(컨테이너는 /app) 기준이다.
+    ops_check_result_path: Path = Path("logs/ops-check.last")
 
     # 신선도 기준 시간(초). 상품 정보(가격/평점)보다 리뷰가 더 자주 바뀌므로 따로 둔다.
     # 둘 중 하나라도 오래됐으면 재수집 job을 만든다.
