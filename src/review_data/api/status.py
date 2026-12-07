@@ -42,6 +42,7 @@ from review_data.core.service.operations import (
     recent_review_counts,
     review_totals,
 )
+from review_data.core.service.ops_check import last_result
 from review_data.core.service.scheduling import _SCHEDULER_LOCK_KEY
 from review_data.core.service.v4_status import v4_progress
 from review_data.core.settings import get_settings
@@ -519,6 +520,8 @@ async def build_overview(app, session, *, quick: bool = False) -> dict:
     )
     result["v4"] = await v4_progress(session, settings)
     result["analysis_backlog"] = await backlog_status(session)
+    # 대기열·백업 기한 판정은 서버 cron의 ops-check와 같은 기준을 쓰도록 그 결과를 그대로 싣는다.
+    result["ops_check"] = last_result(get_settings().ops_check_result_path)
     # 빠른 영역은 같은 시점 값으로 맞춰 함께 싣는다. 화면은 /api/live 값으로 계속 덮어쓴다.
     live = await build_live(app, session)
     live["rates_15m"]["new_reviews"] = sum(row["new_reviews"] for row in metrics)
