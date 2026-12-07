@@ -145,6 +145,8 @@ docker compose down             # 종료 (데이터는 볼륨에 남음, 지우�
 
 `main` 에 머지되면 GitHub Actions 가 이미지를 GHCR 에 올리고 GCP VM 에서 새 이미지로 교체합니다. PR 에서는 테스트와 이미지 빌드만 확인합니다.
 
+배포 때 `docker-compose.yml`, `Caddyfile`, `scripts/db-backup.sh`, `scripts/db-restore-check.sh` 도 서버 `~/review-data` 에 같은 경로로 다시 올립니다. 서버 cron 이 부르는 스크립트를 `scripts/`에 새로 넣으면 deploy 워크플로 scp 대상에도 추가합니다(빠지면 테스트가 실패합니다). `.env`와 `logs/`는 서버에만 있습니다.
+
 서버 최초 1회 준비:
 
 1. VM 에 Docker 설치, `~/review-data/.env` 작성 (`POSTGRES_PASSWORD`, `INTERNAL_TOKEN` 은 반드시 바꿀 것)
