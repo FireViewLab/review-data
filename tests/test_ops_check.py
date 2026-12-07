@@ -159,7 +159,7 @@ def test_cli_exit_code_follows_report(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://x/y")
     facts = {**HEALTHY}
 
-    async def fake(backup_dir, limits):
+    async def fake(backup_dir, limits, backup_log=None):
         return report(facts, limits)
 
     monkeypatch.setattr(cli, "_run_ops_check", fake)
