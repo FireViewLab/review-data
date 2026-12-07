@@ -43,6 +43,10 @@
 `COUPANG_PARTNERS_SECRET_KEY`가 필요합니다. 결과는 최대 10개이고 평점·리뷰 수는 없습니다.
 상품 상세·리뷰 페이지는 차단돼 수집 오류로 반환합니다([검증 기록](docs/projects/review-data/validation/2026-10-16-coupang-access.md)).
 
+11번가 상품 상세의 리뷰 수·평점은 상품 페이지 JSON-LD의 `aggregateRating`에서 읽습니다.
+리뷰가 없는 상품은 리뷰 수 0, 평점 없음으로 저장합니다. 이 리뷰 수는 화면에 표시된 전체
+건수라 본문 없는 리뷰도 포함하므로, 저장된 리뷰 수와 정확히 같지 않을 수 있습니다.
+
 2026-10-07 운영 검증에서 에이블리 검색은 정상 응답했지만 테스트한 상품 상세는
 보안 화면으로 차단됐습니다. 검색 성공을 상품·리뷰 수집 성공으로 보지 않습니다.
 옥션·G마켓은 로컬과 GCP 모두 테스트 상품 상세가 HTTP 403으로 차단됐습니다.
@@ -140,6 +144,8 @@ docker compose down             # 종료 (데이터는 볼륨에 남음, 지우�
 ## 배포
 
 `main` 에 머지되면 GitHub Actions 가 이미지를 GHCR 에 올리고 GCP VM 에서 새 이미지로 교체합니다. PR 에서는 테스트와 이미지 빌드만 확인합니다.
+
+배포 때 `docker-compose.yml`, `Caddyfile`, `scripts/db-backup.sh`, `scripts/db-restore-check.sh` 도 서버 `~/review-data` 에 같은 경로로 다시 올립니다. 서버 cron 이 부르는 스크립트를 `scripts/`에 새로 넣으면 deploy 워크플로 scp 대상에도 추가합니다(빠지면 테스트가 실패합니다). `.env`와 `logs/`는 서버에만 있습니다.
 
 서버 최초 1회 준비:
 
@@ -358,7 +364,15 @@ EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh rev
 ```
 ### 장애 점검
 
-`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
+`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`나 `--backup-log`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
+
+백업 나이는 둘 중 한 방법으로 잰다. `--backup-dir`는 로컬 폴더 방식 백업 파일 이름의 시각을 보고, `--backup-log`는 `scripts/db-backup.sh` 결과 로그(`logs/db-backup.log`)의 마지막 `status=ok` 줄에 있는 파일 이름 시각을 본다. 스트림 방식은 서버에 파일이 남지 않으므로 `--backup-log`를 쓴다. 점검은 컨테이너 안에서 돌고 로그는 서버에 있으므로 `-`를 주고 표준입력으로 넘긴다. 로그가 없거나 성공 줄이 없으면 `backup_age` 경고가 난다.
+
+```bash
+docker compose exec -T analysis-worker crawler ops-check --backup-log - < logs/db-backup.log
+```
+
+서버 cron은 10분마다 이 출력을 `logs/ops-check.last`에 남기고, API 컨테이너는 `logs/`를 읽기 전용으로 붙여 `/status` 개요 경고에 보여 준다(경로는 `OPS_CHECK_RESULT_PATH`). 화면에는 경고 문구만 싣고 판정 값은 싣지 않는다. 파일이 30분 넘게 바뀌지 않았거나 결과 줄이 없으면 그것도 경고로 보이고, 파일이 없으면(로컬 실행) 아무것도 보이지 않는다. `analysis_paused`는 화면이 따로 보여 주므로 넣지 않는다.
 
 ### 운영 대시보드
 

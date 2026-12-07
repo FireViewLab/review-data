@@ -4,7 +4,8 @@
 인증 키 없이 웹에서 공개적으로 접근 가능한 경로만 사용합니다.
 
 - 검색  : apis.11st.co.kr 통합검색 JSON API (groupName == "list" 인 정식 노출 상품만)
-- 상세  : 상품 페이지 HTML 안의 JSON-LD(application/ld+json) 파싱
+- 상세  : 상품 페이지 HTML 안의 JSON-LD(application/ld+json) 파싱. 리뷰 수·평점은
+          aggregateRating 에서 읽는다.
 - 리뷰  : 상품 리뷰 목록 HTML 조각(review-list)을 pageNo 로 순회하며 수집
 """
 
@@ -44,6 +45,35 @@ def _to_int(text: str | None) -> int | None:
         return None
     digits = re.sub(r"[^\d]", "", text)
     return int(digits) if digits else None
+
+
+def _aggregate_rating(data: dict) -> tuple[int | None, float | None]:
+    """JSON-LD aggregateRating 에서 (리뷰 수, 평점)을 읽는다.
+
+    리뷰가 없는 상품도 reviewCount 0, ratingValue 0.0 으로 온다. 0점은 평점이 아니라
+    평가가 없다는 뜻이므로 평점은 비운다.
+    """
+    aggregate = data.get("aggregateRating")
+    if not isinstance(aggregate, dict):
+        return None, None
+
+    count = aggregate.get("reviewCount")
+    if isinstance(count, bool):
+        count = None
+    elif isinstance(count, str):
+        count = _to_int(count)
+    elif not isinstance(count, int):
+        count = None
+
+    value = aggregate.get("ratingValue")
+    try:
+        rating = float(value) if value is not None and not isinstance(value, bool) else None
+    except (TypeError, ValueError):
+        rating = None
+    if not rating or count == 0:
+        rating = None
+
+    return count, rating
 
 
 class ElevenstCollector(BaseCollector):
@@ -113,6 +143,8 @@ class ElevenstCollector(BaseCollector):
 
         offers = data.get("offers") or {}
         brand = data.get("brand") or {}
+        # 상세에서 비워 두면 재수집 때마다 검색에서 채운 리뷰 수·평점이 지워진다.
+        review_count, rating = _aggregate_rating(data)
 
         return Product(
             platform=self.platform,
@@ -123,6 +155,8 @@ class ElevenstCollector(BaseCollector):
             price=offers.get("price"),
             thumbnail_url=data.get("image") or None,
             category=data.get("category") or None,
+            review_count=review_count,
+            rating=rating,
         )
 
     def _extract_ld_json(self, html: str) -> dict:
@@ -141,9 +175,12 @@ class ElevenstCollector(BaseCollector):
             return []
 
         reviews: list[Review] = []
+        # 본문이 없어 건너뛴 리뷰도 포함해 이미 본 리뷰 번호.
         seen: set[str] = set()
         page = 1
         referer = PRODUCT_PAGE.format(pid=product_id)
+        # 빈 페이지로 끝을 확인하고 상한 안에서 멈춘 경우에만 True 로 바꾼다.
+        self.reviews_complete = False
 
         while len(reviews) < limit:
             response = await self.client.get(
@@ -155,20 +192,25 @@ class ElevenstCollector(BaseCollector):
 
             elements = BeautifulSoup(response.text, "lxml").select("li.review_list_element")
             if not elements:
+                self.reviews_complete = True
                 break
 
             new_on_page = 0
             for element in elements:
-                review = self._parse_review(product_id, element)
-                if review is None or review.review_id in seen:
+                review_id = element.get("data-contmapno")
+                if not review_id or review_id in seen:
                     continue
-                seen.add(review.review_id)
-                reviews.append(review)
+                seen.add(review_id)
                 new_on_page += 1
+                review = self._parse_review(product_id, element)
+                if review is None:
+                    continue
+                reviews.append(review)
                 if len(reviews) >= limit:
                     break
 
-            # 더 이상 새 리뷰가 없으면(마지막 페이지 반복) 중단.
+            # 앞 페이지를 반복해서 돌려주면 끝인지 알 수 없어 도중 멈춤으로 남긴다.
+            # 본문 없는 리뷰만 있는 페이지는 새 리뷰 번호가 있으므로 다음 페이지로 간다.
             if new_on_page == 0:
                 break
 

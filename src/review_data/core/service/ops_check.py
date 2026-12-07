@@ -3,6 +3,7 @@
 판정 규칙은 순수 함수(evaluate)로 두고, DB·HTTP·파일에서 값을 모으는 일(collect)과 나눈다.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -59,17 +60,35 @@ def evaluate(facts: dict, limits: Thresholds = DEFAULT_THRESHOLDS) -> list[dict]
 
 
 _BACKUP_NAME = re.compile(r"^review_data-(\d{8}T\d{6}Z)\.dump$")
+_STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 
 
 def backup_age_seconds(directory: Path, now: datetime | None = None) -> int | None:
     """백업 폴더에서 가장 최근 백업 파일 이름의 UTC 시각으로 나이를 잰다. 없으면 None."""
     now = now or datetime.now(UTC)
     stamps = [
-        datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        datetime.strptime(m.group(1), _STAMP_FORMAT).replace(tzinfo=UTC)
         for p in (directory.iterdir() if directory.is_dir() else [])
         if (m := _BACKUP_NAME.match(p.name))
     ]
     return round((now - max(stamps)).total_seconds()) if stamps else None
+
+
+def backup_age_from_log(lines, now: datetime | None = None) -> int | None:
+    """db-backup.sh 결과 로그의 마지막 성공 줄에서 백업 파일 이름의 UTC 시각으로 나이를 잰다.
+
+    스트림 방식은 서버에 파일이 남지 않아 폴더로는 잴 수 없다. 실패 줄이나 오류 출력이 섞여도
+    `status=ok`이고 이름이 백업 형식인 줄만 본다. 성공 줄이 없으면 None.
+    """
+    now = now or datetime.now(UTC)
+    for line in reversed(list(lines)):
+        fields = dict(part.split("=", 1) for part in line.split() if "=" in part)
+        if fields.get("status") != "ok":
+            continue
+        if m := _BACKUP_NAME.match(fields.get("name", "")):
+            stamp = datetime.strptime(m.group(1), _STAMP_FORMAT).replace(tzinfo=UTC)
+            return round((now - stamp).total_seconds())
+    return None
 
 
 TIMEOUT_WINDOW_MINUTES = 30
@@ -78,9 +97,15 @@ INFO_KINDS = frozenset({"analysis_paused"})
 
 
 async def collect(
-    session, settings, *, backup_dir: Path | None = None, now: datetime | None = None, client=None
+    session,
+    settings,
+    *,
+    backup_dir: Path | None = None,
+    backup_log: list[str] | None = None,
+    now: datetime | None = None,
+    client=None,
 ) -> dict:
-    """DB·v4 서비스·백업 폴더에서 판정에 쓸 값을 모은다. input_payload는 읽지 않는다."""
+    """DB·v4 서비스·백업 폴더나 백업 로그에서 판정에 쓸 값을 모은다. input_payload는 읽지 않는다."""
     now = now or datetime.now(UTC)
     backlog = await backlog_status(session, now=now)
     row = (
@@ -116,6 +141,8 @@ async def collect(
     }
     if backup_dir is not None:
         facts["backup_age_seconds"] = backup_age_seconds(backup_dir, now)
+    elif backup_log is not None:
+        facts["backup_age_seconds"] = backup_age_from_log(backup_log, now)
     return facts
 
 
@@ -126,3 +153,44 @@ def report(facts: dict, limits: Thresholds = DEFAULT_THRESHOLDS) -> dict:
         "alerts": alerts,
         "facts": facts,
     }
+
+
+# 서버 cron은 10분마다 돈다. 두 번 넘게 빠지면 점검이 멈춘 것으로 본다.
+RESULT_STALE_SECONDS = 30 * 60
+
+
+def last_result(path: Path, now: datetime | None = None) -> dict:
+    """cron이 남긴 마지막 점검 결과를 화면용으로 줄인다. 경고의 kind와 message만 싣는다.
+
+    state: missing(파일 없음), unreadable(결과 줄 없음), stale(오래됨), alerts, ok.
+    파일 시각을 점검 시각으로 쓴다. 출력 앞뒤에 다른 줄이 섞여도 마지막 결과 줄만 읽는다.
+    """
+    now = now or datetime.now(UTC)
+    try:
+        checked = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return {"state": "missing", "checked_at": None, "alerts": []}
+    except OSError:
+        return {"state": "unreadable", "checked_at": None, "alerts": []}
+    result = None
+    for line in reversed(lines):
+        try:
+            parsed = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("alerts"), list):
+            result = parsed
+            break
+    if result is None:
+        return {"state": "unreadable", "checked_at": checked.isoformat(), "alerts": []}
+    alerts = [
+        {"kind": str(a.get("kind")), "message": str(a.get("message"))}
+        for a in result["alerts"]
+        if isinstance(a, dict) and a.get("kind") not in INFO_KINDS
+    ]
+    if (now - checked).total_seconds() > RESULT_STALE_SECONDS:
+        state = "stale"
+    else:
+        state = "alerts" if alerts else "ok"
+    return {"state": state, "checked_at": checked.isoformat(), "alerts": alerts}

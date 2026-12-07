@@ -46,13 +46,14 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@v7.0.1
-      # compose 파일과 Caddyfile 도 코드와 함께 바뀌므로 매 배포마다 서버에 다시 올린다. .env 는 서버에만 있다.
+      # compose 파일, Caddyfile, 서버 cron 이 부르는 백업·복원 스크립트도 코드와 함께 바뀌므로
+      # 매 배포마다 서버에 다시 올린다. 경로는 그대로 유지된다(scripts/ → ~/review-data/scripts/). .env 는 서버에만 있다.
       - uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.GCP_VM_HOST }}
           username: ${{ secrets.GCP_VM_USER }}
           key: ${{ secrets.GCP_VM_SSH_KEY }}
-          source: docker-compose.yml,Caddyfile
+          source: docker-compose.yml,Caddyfile,scripts/db-backup.sh,scripts/db-restore-check.sh
           target: ~/review-data
       - uses: appleboy/ssh-action@v1.2.0
         env:

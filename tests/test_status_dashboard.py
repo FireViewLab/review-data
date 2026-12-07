@@ -202,8 +202,10 @@ def test_overview_returns_last_snapshot_and_refreshes_in_background(engine, dash
         assert module.app.state.status_cache is None
 
 
-def test_live_is_fast_subset_and_refresh_forces_slow_totals(engine, dashboard_settings):
+def test_live_is_fast_subset_and_refresh_forces_slow_totals(engine, dashboard_settings, tmp_path):
     import time
+
+    dashboard_settings.ops_check_result_path = tmp_path / "ops-check.last"
 
     with TestClient(module.app) as client:
         assert client.get("/status/api/live").status_code == 401
@@ -216,6 +218,8 @@ def test_live_is_fast_subset_and_refresh_forces_slow_totals(engine, dashboard_se
 
         first = overview_with_totals(client)
         assert {"totals", "platforms", "timeline", "queues", "workers"} <= set(first)
+        # 장애 점검 결과 파일이 없는 환경(로컬)에서는 경고 없이 missing으로 둔다.
+        assert first["ops_check"] == {"state": "missing", "checked_at": None, "alerts": []}
         assert "new_reviews" in first["rates_15m"]
         # 주기(1분) 안이어도 새로고침 요청은 갱신을 바로 시작한다.
         assert client.get("/status/api/overview").json()["refreshing"] is False

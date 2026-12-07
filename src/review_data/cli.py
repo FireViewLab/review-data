@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import socket
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -440,6 +441,13 @@ def ops_check(
     backup_dir: Annotated[
         Path | None, typer.Option("--backup-dir", help="백업 나이도 확인할 폴더")
     ] = None,
+    backup_log: Annotated[
+        str | None,
+        typer.Option(
+            "--backup-log",
+            help="db-backup.sh 결과 로그로 백업 나이를 확인한다. -이면 표준입력에서 읽는다",
+        ),
+    ] = None,
     oldest_queued_minutes: int = typer.Option(120, "--oldest-queued-minutes", min=1),
     stall_minutes: int = typer.Option(30, "--stall-minutes", min=1),
     timeouts: int = typer.Option(10, "--timeouts", min=1),
@@ -449,19 +457,37 @@ def ops_check(
     _require_env()
     from review_data.core.service.ops_check import Thresholds
 
+    if backup_dir is not None and backup_log is not None:
+        raise typer.BadParameter("--backup-dir와 --backup-log 중 하나만 지정하세요.")
     limits = Thresholds(oldest_queued_minutes, stall_minutes, timeouts, backup_hours)
-    result = asyncio.run(_run_ops_check(backup_dir, limits))
+    log_lines = _read_backup_log(backup_log) if backup_log is not None else None
+    result = asyncio.run(_run_ops_check(backup_dir, limits, log_lines))
     typer.echo(json.dumps(result, ensure_ascii=False))
     raise typer.Exit(0 if result["ok"] else 1)
 
 
-async def _run_ops_check(backup_dir, limits):
+def _read_backup_log(source: str) -> list[str]:
+    """백업 로그 줄을 읽는다. 점검은 컨테이너 안에서 돌므로 서버 로그는 표준입력(-)으로 받는다.
+
+    파일이 없으면 빈 목록을 돌려줘 '최근 백업 없음'으로 판정되게 한다.
+    """
+    if source == "-":
+        return sys.stdin.read().splitlines()
+    try:
+        return Path(source).read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+async def _run_ops_check(backup_dir, limits, backup_log=None):
     from review_data.core.service.ops_check import collect, report
 
     engine = create_engine()
     try:
         async with create_session_factory(engine)() as session:
-            facts = await collect(session, get_settings(), backup_dir=backup_dir)
+            facts = await collect(
+                session, get_settings(), backup_dir=backup_dir, backup_log=backup_log
+            )
         return report(facts, limits)
     finally:
         await engine.dispose()
