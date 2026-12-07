@@ -251,6 +251,11 @@ class AuctionCollector(BrowserCollector):
         # 가정해도 limit 을 채울 수 있게 여유를 둔다. 실제로는 훨씬 적은 페이지에서
         # 끝나며(빈 페이지를 만나면 즉시 종료), 이 값은 무한 루프 방지용 안전장치다.
         max_pages = limit + 10
+        # 본문이 없어 건너뛴 리뷰도 포함해 이미 본 리뷰 번호.
+        seen: set[str] = set()
+        # 빈 페이지로 끝을 확인하고 상한 안에서 멈춘 경우에만 True 로 바꾼다.
+        # 상한 도달, 페이지 상한 소진, 같은 페이지 반복, 오류는 False 로 남는다.
+        self.reviews_complete = False
 
         async with self.page() as page:
             response = await page.goto(
@@ -288,14 +293,31 @@ class AuctionCollector(BrowserCollector):
                     raise
                 if not isinstance(raw_html, str):
                     raise ParseError(f"{self.platform}: 리뷰 API 응답 형식이 예상과 다릅니다.")
-                page_reviews = _parse_review_page(raw_html, self.platform, product_id)
-                if not page_reviews:
+                row_ids = _review_row_ids(raw_html)
+                if not row_ids:
+                    # 리뷰 행이 없는 페이지가 끝이다. 상한은 반복 조건에서 이미 확인했다.
+                    self.reviews_complete = True
                     break
-                reviews.extend(page_reviews)
+                new_ids = set(row_ids) - seen
+                # 앞 페이지를 반복해서 돌려주면 끝인지 알 수 없어 도중 멈춤으로 남긴다.
+                if not new_ids:
+                    break
+                seen.update(new_ids)
+                # 본문 없는 리뷰만 있는 페이지도 새 행이 있으면 다음 페이지로 간다.
+                for review in _parse_review_page(raw_html, self.platform, product_id):
+                    if review.review_id in new_ids:
+                        new_ids.discard(review.review_id)
+                        reviews.append(review)
                 if page_index < max_pages:
                     await self.polite_wait()
 
         return reviews[:limit]
+
+
+def _review_row_ids(raw_html: str) -> list[str]:
+    """리뷰 목록 조각의 리뷰 번호. 본문 없는 리뷰도 포함한다."""
+    soup = BeautifulSoup(raw_html, "lxml")
+    return [li["data-review-seq"] for li in soup.select("li.list-item[data-review-seq]")]
 
 
 def _parse_review_page(raw_html: str, platform: str, product_id: str) -> list[Review]:

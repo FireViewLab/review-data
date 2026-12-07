@@ -141,9 +141,12 @@ class ElevenstCollector(BaseCollector):
             return []
 
         reviews: list[Review] = []
+        # 본문이 없어 건너뛴 리뷰도 포함해 이미 본 리뷰 번호.
         seen: set[str] = set()
         page = 1
         referer = PRODUCT_PAGE.format(pid=product_id)
+        # 빈 페이지로 끝을 확인하고 상한 안에서 멈춘 경우에만 True 로 바꾼다.
+        self.reviews_complete = False
 
         while len(reviews) < limit:
             response = await self.client.get(
@@ -155,20 +158,25 @@ class ElevenstCollector(BaseCollector):
 
             elements = BeautifulSoup(response.text, "lxml").select("li.review_list_element")
             if not elements:
+                self.reviews_complete = True
                 break
 
             new_on_page = 0
             for element in elements:
-                review = self._parse_review(product_id, element)
-                if review is None or review.review_id in seen:
+                review_id = element.get("data-contmapno")
+                if not review_id or review_id in seen:
                     continue
-                seen.add(review.review_id)
-                reviews.append(review)
+                seen.add(review_id)
                 new_on_page += 1
+                review = self._parse_review(product_id, element)
+                if review is None:
+                    continue
+                reviews.append(review)
                 if len(reviews) >= limit:
                     break
 
-            # 더 이상 새 리뷰가 없으면(마지막 페이지 반복) 중단.
+            # 앞 페이지를 반복해서 돌려주면 끝인지 알 수 없어 도중 멈춤으로 남긴다.
+            # 본문 없는 리뷰만 있는 페이지는 새 리뷰 번호가 있으므로 다음 페이지로 간다.
             if new_on_page == 0:
                 break
 
