@@ -1,8 +1,16 @@
 """운영 장애 점검: 판정 규칙과 백업 나이."""
 
-from datetime import UTC, datetime
+import json
+import os
+from datetime import UTC, datetime, timedelta
 
-from review_data.core.service.ops_check import Thresholds, backup_age_seconds, evaluate
+from review_data.core.service.ops_check import (
+    Thresholds,
+    backup_age_seconds,
+    evaluate,
+    last_result,
+    report,
+)
 
 HEALTHY = {
     "analysis_paused": False,
@@ -162,3 +170,37 @@ def test_cli_exit_code_follows_report(monkeypatch):
     broken = runner.invoke(cli.app, ["ops-check", "--timeouts", "5"])
     assert broken.exit_code == 1
     assert [a["kind"] for a in json.loads(broken.stdout)["alerts"]] == ["timeouts"]
+
+
+def _write_result(path, body, checked):
+    path.write_text(body, encoding="utf-8")
+    os.utime(path, (checked.timestamp(), checked.timestamp()))
+
+
+def test_last_result_shows_failures_but_not_operator_pause(tmp_path):
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+    path = tmp_path / "ops-check.last"
+    result = report({**HEALTHY, "analysis_paused": True, "backup_age_seconds": None})
+    # cron 출력 앞에 경고 문구가 섞여도 마지막 결과 줄을 읽는다.
+    _write_result(path, "warning: something\n" + json.dumps(result) + "\n", now)
+    shown = last_result(path, now + timedelta(minutes=5))
+    assert shown["state"] == "alerts"
+    assert shown["checked_at"] == now.isoformat()
+    assert [a["kind"] for a in shown["alerts"]] == ["backup_age"]
+    # 화면에는 판정 근거 값(facts, value)을 싣지 않는다.
+    assert set(shown["alerts"][0]) == {"kind", "message"}
+
+
+def test_last_result_ok_missing_stale_and_unreadable(tmp_path):
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+    path = tmp_path / "ops-check.last"
+    assert last_result(path, now)["state"] == "missing"
+
+    _write_result(path, json.dumps(report(HEALTHY)), now)
+    assert last_result(path, now + timedelta(minutes=10))["state"] == "ok"
+    # 10분마다 도는 cron이 30분 넘게 결과를 바꾸지 않았으면 점검이 멈춘 것이다.
+    assert last_result(path, now + timedelta(minutes=31))["state"] == "stale"
+
+    _write_result(path, "Error: database is not reachable\n", now)
+    unreadable = last_result(path, now)
+    assert unreadable["state"] == "unreadable" and unreadable["alerts"] == []
