@@ -362,7 +362,13 @@ EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh rev
 ```
 ### 장애 점검
 
-`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
+`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`나 `--backup-log`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
+
+백업 나이는 둘 중 한 방법으로 잰다. `--backup-dir`는 로컬 폴더 방식 백업 파일 이름의 시각을 보고, `--backup-log`는 `scripts/db-backup.sh` 결과 로그(`logs/db-backup.log`)의 마지막 `status=ok` 줄에 있는 파일 이름 시각을 본다. 스트림 방식은 서버에 파일이 남지 않으므로 `--backup-log`를 쓴다. 점검은 컨테이너 안에서 돌고 로그는 서버에 있으므로 `-`를 주고 표준입력으로 넘긴다. 로그가 없거나 성공 줄이 없으면 `backup_age` 경고가 난다.
+
+```bash
+docker compose exec -T analysis-worker crawler ops-check --backup-log - < logs/db-backup.log
+```
 
 서버 cron은 10분마다 이 출력을 `logs/ops-check.last`에 남기고, API 컨테이너는 `logs/`를 읽기 전용으로 붙여 `/status` 개요 경고에 보여 준다(경로는 `OPS_CHECK_RESULT_PATH`). 화면에는 경고 문구만 싣고 판정 값은 싣지 않는다. 파일이 30분 넘게 바뀌지 않았거나 결과 줄이 없으면 그것도 경고로 보이고, 파일이 없으면(로컬 실행) 아무것도 보이지 않는다. `analysis_paused`는 화면이 따로 보여 주므로 넣지 않는다.
 

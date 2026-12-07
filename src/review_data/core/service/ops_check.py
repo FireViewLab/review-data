@@ -60,17 +60,35 @@ def evaluate(facts: dict, limits: Thresholds = DEFAULT_THRESHOLDS) -> list[dict]
 
 
 _BACKUP_NAME = re.compile(r"^review_data-(\d{8}T\d{6}Z)\.dump$")
+_STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 
 
 def backup_age_seconds(directory: Path, now: datetime | None = None) -> int | None:
     """백업 폴더에서 가장 최근 백업 파일 이름의 UTC 시각으로 나이를 잰다. 없으면 None."""
     now = now or datetime.now(UTC)
     stamps = [
-        datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        datetime.strptime(m.group(1), _STAMP_FORMAT).replace(tzinfo=UTC)
         for p in (directory.iterdir() if directory.is_dir() else [])
         if (m := _BACKUP_NAME.match(p.name))
     ]
     return round((now - max(stamps)).total_seconds()) if stamps else None
+
+
+def backup_age_from_log(lines, now: datetime | None = None) -> int | None:
+    """db-backup.sh 결과 로그의 마지막 성공 줄에서 백업 파일 이름의 UTC 시각으로 나이를 잰다.
+
+    스트림 방식은 서버에 파일이 남지 않아 폴더로는 잴 수 없다. 실패 줄이나 오류 출력이 섞여도
+    `status=ok`이고 이름이 백업 형식인 줄만 본다. 성공 줄이 없으면 None.
+    """
+    now = now or datetime.now(UTC)
+    for line in reversed(list(lines)):
+        fields = dict(part.split("=", 1) for part in line.split() if "=" in part)
+        if fields.get("status") != "ok":
+            continue
+        if m := _BACKUP_NAME.match(fields.get("name", "")):
+            stamp = datetime.strptime(m.group(1), _STAMP_FORMAT).replace(tzinfo=UTC)
+            return round((now - stamp).total_seconds())
+    return None
 
 
 TIMEOUT_WINDOW_MINUTES = 30
@@ -79,9 +97,15 @@ INFO_KINDS = frozenset({"analysis_paused"})
 
 
 async def collect(
-    session, settings, *, backup_dir: Path | None = None, now: datetime | None = None, client=None
+    session,
+    settings,
+    *,
+    backup_dir: Path | None = None,
+    backup_log: list[str] | None = None,
+    now: datetime | None = None,
+    client=None,
 ) -> dict:
-    """DB·v4 서비스·백업 폴더에서 판정에 쓸 값을 모은다. input_payload는 읽지 않는다."""
+    """DB·v4 서비스·백업 폴더나 백업 로그에서 판정에 쓸 값을 모은다. input_payload는 읽지 않는다."""
     now = now or datetime.now(UTC)
     backlog = await backlog_status(session, now=now)
     row = (
@@ -117,6 +141,8 @@ async def collect(
     }
     if backup_dir is not None:
         facts["backup_age_seconds"] = backup_age_seconds(backup_dir, now)
+    elif backup_log is not None:
+        facts["backup_age_seconds"] = backup_age_from_log(backup_log, now)
     return facts
 
 
