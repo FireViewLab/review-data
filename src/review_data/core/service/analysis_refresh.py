@@ -13,6 +13,7 @@ from review_data.core.db.analysis_repository import (
     FAILURE_KINDS,
     INPUT_VERSION,
     AnalysisRepository,
+    target_signature,
 )
 from review_data.core.db.models import AnalysisCampaign, AnalysisCampaignItem, AnalysisJob
 from review_data.core.service.scheduling import _SCHEDULER_LOCK_KEY
@@ -30,13 +31,23 @@ class AnalysisRefreshService:
         self.session = session
         self.settings = settings
 
-    async def run_once(self, *, retry_failed=False, reactivate=False):
+    async def run_once(self, *, retry_failed=False, reactivate=False, wait_for_lock=True):
+        """wait_for_lock=False면 예약 잠금을 다른 곳이 쥐고 있을 때 기다리지 않고 건너뛴다.
+
+        분석 워커가 쓴다. 대상 생성처럼 오래 걸리는 예약을 기다리는 동안 작업을 꺼내지 못하면
+        안 되기 때문이다. 스케줄러가 같은 예약을 주기마다 하므로 건너뛰어도 빠지는 일은 없다.
+        """
         s = await effective_analysis_settings(self.session, self.settings)
         if not s.analysis_refresh_enabled or not s.ai_analysis_enabled:
             return {"enabled": False, "reserved": 0}
         if not s.ai_model_version or not s.ai_policy_version:
             return {"enabled": True, "reserved": 0, "reason": "target_version_required"}
-        await self.session.execute(select(func.pg_advisory_xact_lock(_SCHEDULER_LOCK_KEY)))
+        if wait_for_lock:
+            await self.session.execute(select(func.pg_advisory_xact_lock(_SCHEDULER_LOCK_KEY)))
+        elif not await self.session.scalar(
+            select(func.pg_try_advisory_xact_lock(_SCHEDULER_LOCK_KEY))
+        ):
+            return {"enabled": True, "reserved": 0, "reason": "locked"}
         key = hashlib.sha256(
             json.dumps(
                 [
@@ -76,11 +87,13 @@ class AnalysisRefreshService:
                     AND j.product_id=p.product_id AND j.status='done'
                     AND j.model_version=:model AND j.policy_version=:policy
                     AND j.input_hash=p.analysis_input_hash
-                    AND j.input_payload->>'model_version'=:model
-                    AND j.input_payload->>'policy_version'=:policy
-                    AND j.input_payload->'sampling'->>'policy_version'=:sampling
-                    AND (j.input_payload->'sampling'->>'max_reviews')::int=:max_reviews
-                    AND j.input_payload->>'input_version'=:input_version)
+                    -- 서명이 있는 작업은 input_payload(리뷰 최대 500건)를 열지 않고 비교한다.
+                    AND (j.input_signature=:signature OR (j.input_signature IS NULL
+                        AND j.input_payload->>'model_version'=:model
+                        AND j.input_payload->>'policy_version'=:policy
+                        AND j.input_payload->'sampling'->>'policy_version'=:sampling
+                        AND (j.input_payload->'sampling'->>'max_reviews')::int=:max_reviews
+                        AND j.input_payload->>'input_version'=:input_version)))
             """),
                 {
                     "campaign": campaign.id,
@@ -89,6 +102,7 @@ class AnalysisRefreshService:
                     "sampling": SAMPLING_VERSION,
                     "max_reviews": s.ai_max_reviews,
                     "input_version": INPUT_VERSION,
+                    "signature": target_signature(s),
                 },
             )
         if reactivate and campaign.status == "superseded":
@@ -238,11 +252,13 @@ class AnalysisRefreshService:
                     AND j.product_id=p.product_id AND j.status='done'
                     AND j.model_version=:model AND j.policy_version=:policy
                     AND j.input_hash=p.analysis_input_hash
-                    AND j.input_payload->>'model_version'=:model
-                    AND j.input_payload->>'policy_version'=:policy
-                    AND j.input_payload->'sampling'->>'policy_version'=:sampling
-                    AND (j.input_payload->'sampling'->>'max_reviews')::int=:max_reviews
-                    AND j.input_payload->>'input_version'=:input_version)
+                    -- 서명이 있는 작업은 input_payload(리뷰 최대 500건)를 열지 않고 비교한다.
+                    AND (j.input_signature=:signature OR (j.input_signature IS NULL
+                        AND j.input_payload->>'model_version'=:model
+                        AND j.input_payload->>'policy_version'=:policy
+                        AND j.input_payload->'sampling'->>'policy_version'=:sampling
+                        AND (j.input_payload->'sampling'->>'max_reviews')::int=:max_reviews
+                        AND j.input_payload->>'input_version'=:input_version)))
                 ON CONFLICT(campaign_id,platform,product_id) DO UPDATE
                     SET status='pending',analysis_job_id=NULL
                 RETURNING product_id
@@ -256,6 +272,7 @@ class AnalysisRefreshService:
                         "sampling": SAMPLING_VERSION,
                         "max_reviews": settings.ai_max_reviews,
                         "input_version": INPUT_VERSION,
+                        "signature": target_signature(settings),
                     },
                 )
             )

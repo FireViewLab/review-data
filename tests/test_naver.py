@@ -12,6 +12,7 @@ from review_data.collectors.naver.collector import (
     parse_product_id,
     parse_related,
     parse_reviews,
+    reviews_page_complete,
 )
 from review_data.core.discovery import discover
 from review_data.core.exceptions import NotSupportedError, ParseError
@@ -291,3 +292,52 @@ async def test_review_request_failure_status_is_reported(monkeypatch, status, er
     with pytest.raises(getattr(exceptions, error)) as raised:
         await naver.get_reviews(PRODUCT_ID, 10)
     assert f"HTTP {status}" in str(raised.value)
+
+
+def test_first_page_alone_is_not_complete_when_more_pages_exist():
+    data = _load("reviews.json")  # last=false, 전체 55페이지
+    reviews = parse_reviews(data, PRODUCT_ID, limit=50)
+    assert len(reviews) < 50
+    assert reviews_page_complete(data, reviews, 50) is False
+
+
+def test_last_page_within_limit_is_complete():
+    data = {**_load("reviews.json"), "last": True}
+    reviews = parse_reviews(data, PRODUCT_ID, limit=50)
+    assert reviews_page_complete(data, reviews, 50) is True
+    # 상한과 같은 수만 담았으면 잘렸을 수 있다.
+    assert reviews_page_complete(data, reviews[:3], 3) is False
+    # 마지막 페이지인지 알려주지 않으면 모른다.
+    assert reviews_page_complete({"contents": []}, [], 50) is False
+
+
+async def test_get_reviews_reports_completion(monkeypatch):
+    from review_data.collectors.naver.collector import _PageCapture
+
+    collector = NaverCollector()
+
+    async def visit(product_id, **kwargs):
+        return capture
+
+    monkeypatch.setattr(collector, "_visit", visit)
+    capture = _PageCapture()
+    capture.reviews = {**_load("reviews.json"), "last": True}
+    assert await collector.get_reviews(PRODUCT_ID, limit=50)
+    assert collector.reviews_complete is True
+
+    capture = _PageCapture()
+    capture.reviews = _load("reviews.json")
+    await collector.get_reviews(PRODUCT_ID, limit=50)
+    assert collector.reviews_complete is False
+
+    # 리뷰 목록 요청이 없었고 상품의 리뷰가 0건이면 끝까지 받은 것이다.
+    capture = _PageCapture()
+    capture.product = {"reviewAmount": {"totalReviewCount": 0}}
+    assert await collector.get_reviews(PRODUCT_ID, limit=50) == []
+    assert collector.reviews_complete is True
+
+    # 실패하면 앞선 수집의 완료 값을 남기지 않는다.
+    capture = _PageCapture()
+    with pytest.raises(ParseError):
+        await collector.get_reviews(PRODUCT_ID, limit=50)
+    assert collector.reviews_complete is False

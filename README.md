@@ -149,12 +149,27 @@ docker compose down             # 종료 (데이터는 볼륨에 남음, 지우�
 
 API 는 서버 안(127.0.0.1:8000)에만 열리고, 외부 요청은 Caddy 가 HTTPS 로 받아 넘깁니다. 인증서 발급·갱신은 자동입니다.
 
+배포 뒤 확인:
+
+```bash
+cd ~/review-data
+docker compose ps                                        # api, worker, analysis-worker 가 running/healthy
+docker compose exec -T analysis-worker crawler ops-check # 문제가 없으면 종료 코드 0
+```
+
+`/status` AI 분석 탭에서 v4 서비스 상태와 분석 대기열이 줄어드는지 본다. 마이그레이션이 있는 릴리스는
+`docker compose exec -T api alembic current`로 head 인지 확인한다.
+
 문제가 생기면 서버에서 이전 커밋 이미지로 되돌립니다.
 
 ```bash
 cd ~/review-data
 IMAGE=ghcr.io/fireviewlab/review-data:<이전 커밋 해시> docker compose up -d --no-build
 ```
+
+v4 서비스가 이상하면 분석 요청만 멈춘다. 대기열과 저장된 결과는 그대로 남고, 다시 시작하면 이어서 처리한다.
+`/status`에 로그인해 운영 제어 버튼을 쓰거나 같은 인증으로 `POST /api/pipeline/analysis/pause`(`resume`)를 부른다. 수집도 같은 방식으로
+`/api/pipeline/collection/pause`로 멈춘다.
 
 ## 테스트
 
@@ -253,29 +268,37 @@ class MusinsaCollector(BrowserCollector):
 ### 저장된 리뷰 분석
 
 수집 워커는 리뷰 저장과 분석 작업 예약을 같은 트랜잭션으로 처리한다.
-독립 `analysis-worker`가 저장된 입력을 AI에 POST하고 SSE를 검증한다.
-모든 리뷰 결과와 `done`·정상 스트림 종료를 확인한 뒤 결과 저장과 완료를 함께 커밋한다.
+독립 `analysis-worker`가 저장된 입력을 AI 서버의 v4 분석 서비스(`POST /v4/analyze`)에 보낸다.
+응답의 리뷰 식별자·값 범위·모델과 정책 버전을 확인한 뒤 결과 저장과 완료를 함께 커밋한다.
 입력이 바뀐 분석 결과는 `stale`로 처리하고 조회 결과에 포함하지 않는다.
 
-- 상품 조회의 `analysis`와 `GET /api/v1/{platform}/products/{product_id}/analysis`로 상태와 결과를 조회한다.
+- 상품 조회의 `analysis`와 `GET /api/v1/{platform}/products/{product_id}/analysis`로 상태와 결과를 조회한다. 결과에는 v4 필드만 담긴다.
 - 결과 조회의 `limit`·`cursor`는 리뷰 페이지와 같으며 `review_count`는 입력 전체 건수다.
 - `GET /api/v1/analysis-jobs/{job_id}`로 작업 상태를 조회한다. 조회 API에는 `X-Internal-Token`이 필요하다.
-- 점수 없음은 `null`이며 점수 `0`은 그대로 보존한다. 응답 레벨·이유는 AI 결과를 사용한다.
+- 본문이 빈 리뷰는 v4가 판단하지 않아 결과가 없다. 값 없음은 `null`이며 0점과 구분한다.
 
-기본 `AI_ANALYSIS_ENABLED=false`다. 합의된 신규 URL은
-`https://ai.re-view.kr/api/v1/data/analyze/stream`이다. AI 운영 문서의 `request_id`·`ai_job_id` 이벤트 규격을 따른다. 서버 인증 토큰 설정과
-소규모 검증 후 전체 자동 분석을 활성화한다.
-현재 운영 JSON `/api/v1/data/analyze`를 SSE URL로 그대로 지정하면 안 된다.
-[합의 SSE 계약](docs/projects/review-data/specs/2026-10-07-analysis-stream-contract.md)을 담당자와 확인한다.
-요청의 `X-Request-ID`와 `Idempotency-Key`는 같은 Data 분석 job ID를 사용한다.
-이벤트 `request_id`는 Data ID이고 `ai_job_id`·응답 `X-Analysis-Job-ID`는 AI 내부 ID다.
-재시도에도 Data ID를 유지하고 AI 내부 ID는 완료 기록에 보존한다.
-서버 `.env`에 `AI_STREAM_URL`, 인증용 `AI_INTERNAL_TOKEN`,
-`AI_MODEL_VERSION`·`AI_POLICY_VERSION`을 설정하고 `AI_ANALYSIS_ENABLED=true`로 전환한다.
+#### Data↔AI 계약 v2.1
+
+예시는 `tests/fixtures/v4_contract.json`이고 AI 서버 저장소도 같은 파일로 테스트한다.
+
+| 항목 | 내용 |
+|---|---|
+| 요청 | `POST /v4/analyze`, `X-Internal-Token` 필요. `{platform, product_id, reviews: [{review_id, content}]}`, 최대 500건, `review_id` 중복 불가. 본문이 빈 리뷰는 보내지 않는다 |
+| 응답 | `{platform, product_id, model_version, policy_version, results: [{review_id, text_probability, text_score, policy_index, level}]}`. 리뷰 식별자는 요청과 같아야 한다 |
+| 등급 | `level`은 `policy_index` 구간에서 정한다. SAFE 70~100, WARN 40~69, DANGER 0~39 |
+| 점수 | `text_score = round((1 - text_probability) * 100)`. 반올림 차이로 1점까지 허용한다 |
+| 상태 확인 | `GET /health`(토큰 없음): `{status, model_version, policy_version}` |
+| 오류 | 401·403·404·408·429·5xx·연결 실패·시간 초과는 다시 보낸다. 422는 다시 보내지 않는다 |
+
+Data는 계약에 맞지 않는 응답을 저장하지 않고 응답 검증 실패로 기록한다.
+
+기본 `AI_ANALYSIS_ENABLED=false`다. 서버 `.env`에 `V4_ANALYZE_URL`(예: `https://ai.re-view.kr/v4/analyze`),
+`V4_INTERNAL_TOKEN`, `AI_MODEL_VERSION=ptext-koelectra-v4.0`·`AI_POLICY_VERSION=text-first-v1`을 설정하고
+`AI_ANALYSIS_ENABLED=true`로 전환한다. AI 서버가 CPU라 `ANALYSIS_CONCURRENCY=1`, `V4_TIMEOUT_SECONDS=300`으로 둔다.
 토큰은 채팅·로그에 출력하지 않는다. 설정 변경 후 다음과 같이 적용한다.
 
 ```sh
-docker compose up -d --no-build --no-deps --force-recreate api worker analysis-worker
+docker compose up -d --no-build --no-deps --force-recreate api worker analysis-worker analysis-worker-2
 docker compose exec -T analysis-worker crawler analysis-backfill
 ```
 
@@ -284,13 +307,13 @@ docker compose exec -T analysis-worker crawler analysis-backfill
 500건 이하는 저장된 리뷰 전체를 분석한다. 초과하면 별점 분포에 비례해 최대500건을
 선택하고 최고·최저 별점 및 별점 미제공 구간도 포함한다. 같은 입력은 같은 표본을 선택한다.
 분석 응답의 `sampled`·`source_review_count`·`sampling`으로 표본 여부와 원본 분포를
-표시하며 `review_count`는 실제 분석 건수다. 비선택 리뷰의 점수는 반환하지 않는다.
-표본의 network 점수는 해당 표본 집합에 대한 결과다. 세부 정책은
+표시하며 `review_count`는 실제 분석 건수다. 비선택 리뷰의 점수는 반환하지 않는다. 세부 정책은
 [대표 표본 정책](docs/projects/review-data/specs/2026-10-07-analysis-sampling.md)을 따른다.
-분석 중 409(`IDEMPOTENCY_IN_PROGRESS`)·429·5xx·타임아웃·스트림 끊김은
-같은 키로 최대 3회 재시도하며 인증·계약 오류는 즉시 실패한다.
-오류에는 원본 입력·토큰을 기록하지 않는다. 운영 상세는
-[분석 파이프라인](docs/projects/review-data/specs/2026-10-07-analysis-pipeline.md)을 참고한다.
+
+v4 호출이 시간 초과·연결 실패·401·403·404·408·429·5xx로 끝나면 다시 시도한다. 작업당 시도는 최대 3번이다.
+간격은 30초부터 두 배씩 늘려 최대 5분이다. 422와 응답 검증 실패(리뷰 식별자·값 범위·버전 불일치)는
+다시 보내지 않고 실패로 남긴다. 처리 중 워커가 죽으면 lease가 끝난 작업을 다른 워커가 회수하고,
+결과는 한 번만 저장된다. 오류에는 원본 입력·토큰을 기록하지 않는다.
 
 ### 검색 상품 등록·분석 목록
 
@@ -315,10 +338,36 @@ docker compose exec -T analysis-worker crawler analysis-backfill
 
 DISCOVERY_ENABLED=true이면 Data scheduler가4개 HTTP 플랫폼의64개 키워드를30분마다 순환하고 검색 깊이를20~100개로 확대한다. 재시작 복구와 수집/AI 큐 backpressure를 적용한다. `crawler status`는 대기·진행·만료 lease·최신 실패·리뷰0건 원인을 JSON으로 출력한다. [운영 정책](docs/projects/review-data/specs/2026-10-09-discovery-operations.md)을 참고한다.
 
+### DB 백업과 복원 확인
+
+서버의 `review-data` 폴더에서 실행한다. 보관 위치는 기본값이 없어 둘 중 하나를 꼭 지정한다.
+
+```bash
+# 로컬 폴더(최신 BACKUP_KEEP개만 남김, 기본 7)
+BACKUP_DIR=/mnt/backup scripts/db-backup.sh
+# 서버 디스크에 남기지 않고 바로 업로드
+BACKUP_STREAM_CMD='gcloud storage cp - gs://<버킷>/{name}' scripts/db-backup.sh
+```
+
+백업은 `pg_dump` custom 형식이고, 로컬 폴더 방식은 `pg_restore --list`로 읽어 본 뒤에만 남긴다. 마지막 줄에 `status=ok mode=… name=… bytes=… sha256=…`을 남긴다.
+
+복원 확인은 DB 크기(약 26GB) 이상의 빈 디스크가 있는 다른 머신에서 한다. 임시 Postgres 컨테이너에 복원하고 마이그레이션 버전과 주요 테이블 행 수를 출력한 뒤 컨테이너를 지운다.
+
+```bash
+EXPECT_REVISION=$(alembic heads | cut -d' ' -f1) scripts/db-restore-check.sh review_data-<UTC시각>.dump
+```
+### 장애 점검
+
+`crawler ops-check`는 분석 대기열 정체(가장 오래 기다린 작업, 최근 완료 없음), 최근 30분 AI 응답 시간 초과, v4 서비스 응답, 백업 나이(`--backup-dir`를 줄 때)를 점검한다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝나므로 cron이나 알림 도구에 그대로 연결한다. 운영자가 분석을 멈춘 동안에는 대기열 경고 대신 `analysis_paused`만 알린다. 기준은 `--oldest-queued-minutes`(120), `--stall-minutes`(30), `--timeouts`(10), `--backup-hours`(26)로 바꾼다.
+
 ### 운영 대시보드
 
 `/status`에서 서버 자원, 수집·분석 큐, 워커 생존 상태, 상품별 리뷰와 AI 요청·저장 결과를 확인한다. Data 서버 `INTERNAL_TOKEN`으로 로그인하며 10초마다 갱신한다. [표시 기준과 인증](docs/projects/review-data/specs/2026-10-09-status-dashboard.md)을 참고한다.
 
+AI 분석 탭의 분석 대기열 카드는 작업 수가 아니라 입력 리뷰 수로 계산한다. 최근 60분 완료 리뷰 수에서 같은 기간 유입 리뷰 수를 뺀 순감소율로 남은 시간을 추정하고, 유입이 처리보다 많으면 남은 시간을 "미정"으로 둔다.
+
 ### 모델 업데이트 재분석
 
 새 모델·정책 버전을 확정한 뒤 `ANALYSIS_REFRESH_ENABLED=true`로 활성화하면 큐 용량에 맞춰 기존 상품을 재분석한다. 새 결과 저장 전 기존 성공 결과를 유지하고 `/status`에서 진행률을 확인한다. [운영 순서](docs/projects/review-data/specs/2026-10-10-analysis-refresh.md)와 [리뷰 선정 기준](docs/projects/review-data/specs/2026-10-09-review-analysis-selection.md)을 참고한다.
+
+재분석 대상은 분석 작업의 입력 서명(`input_signature`: 입력·모델·정책 버전, 표본 기준, 최대 리뷰 수)으로 고른다. 서명 컬럼 추가 전에 만든 작업은 `crawler analysis-fill-input-signature --batch-size 500`으로 나눠 채운다. 채우기 전에는 지금처럼 분석 입력을 열어 비교하므로 결과는 같고 느리기만 하다.

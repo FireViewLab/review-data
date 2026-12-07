@@ -25,6 +25,21 @@ from review_data.core.settings import Settings, get_settings
 module = importlib.import_module("review_data.api.app")
 
 
+def overview_with_totals(client):
+    """첫 응답은 합계 없이 오고 합계는 백그라운드에서 센다. 합계가 채워질 때까지 다시 읽는다."""
+    import time
+
+    headers = {"X-Internal-Token": "data-only-secret"}
+    for _ in range(100):
+        response = client.get("/status/api/overview", headers=headers)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        if body["totals"] is not None and not body["refreshing"]:
+            return body
+        time.sleep(0.05)
+    raise AssertionError("합계가 채워지지 않았다")
+
+
 @pytest.fixture
 def dashboard_settings(monkeypatch):
     settings = Settings(
@@ -52,6 +67,8 @@ def test_login_cookie_is_scoped_and_logout_revokes_browser_session(engine, dashb
         summary = client.get("/status/api/overview")
         assert summary.status_code == 200, summary.text
         assert summary.headers["cache-control"] == "no-store"
+        backlog = summary.json()["analysis_backlog"]
+        assert backlog["state"] == "idle" and backlog["backlog_reviews"] == 0
         assert client.get("/api/v1/catalog").status_code == 401
         assert client.get("/status/api/jobs/analysis?limit=101").status_code == 422
         assert client.get("/status/api/jobs/analysis/99999").status_code == 404
@@ -161,8 +178,8 @@ def test_overview_returns_last_snapshot_and_refreshes_in_background(engine, dash
 
     with TestClient(module.app) as client:
         client.post("/status/login", json={"token": "data-only-secret"})
-        first = client.get("/status/api/overview").json()
-        assert first["refreshing"] is False
+        # 첫 응답은 합계 없이 오고 합계를 백그라운드에서 센다. 채워진 뒤부터 본다.
+        first = overview_with_totals(client)
         again = client.get("/status/api/overview").json()
         assert again["checked_at"] == first["checked_at"] and again["refreshing"] is False
 
@@ -197,7 +214,7 @@ def test_live_is_fast_subset_and_refresh_forces_slow_totals(engine, dashboard_se
         assert not {"totals", "platforms", "timeline"} & set(live)
         assert "new_reviews" not in live["rates_15m"]
 
-        first = client.get("/status/api/overview").json()
+        first = overview_with_totals(client)
         assert {"totals", "platforms", "timeline", "queues", "workers"} <= set(first)
         assert "new_reviews" in first["rates_15m"]
         # 주기(1분) 안이어도 새로고침 요청은 갱신을 바로 시작한다.
@@ -229,7 +246,7 @@ def test_expired_and_tampered_sessions_fail(engine, dashboard_settings):
 
 
 def test_backfill_controls_authenticated_persisted_and_resumable(_clean_db, dashboard_settings):
-    dashboard_settings.ai_stream_url = "https://example.invalid/stream"
+    dashboard_settings.v4_analyze_url = "https://example.invalid/v4/analyze"
     dashboard_settings.ai_model_version = "old-model"
     dashboard_settings.ai_policy_version = "old-policy"
     target = {"model_version": "new-model", "policy_version": "new-policy"}
@@ -443,11 +460,7 @@ async def test_result_count_uses_db_target_latest_success_per_product(session, d
         )
     await session.commit()
     with TestClient(module.app) as client:
-        response = client.get(
-            "/status/api/overview", headers={"X-Internal-Token": "data-only-secret"}
-        )
-        assert response.status_code == 200, response.text
-        body = response.json()
+        body = overview_with_totals(client)
         assert body["totals"]["analysis_results"] == 2
         assert body["settings"]["target_model_version"] == "new"
         assert body["settings"]["target_policy_version"] == "p2"
@@ -472,11 +485,7 @@ async def test_result_count_without_target_is_zero(session, dashboard_settings):
     )
     await session.commit()
     with TestClient(module.app) as client:
-        response = client.get(
-            "/status/api/overview", headers={"X-Internal-Token": "data-only-secret"}
-        )
-        assert response.status_code == 200
-        assert response.json()["totals"]["analysis_results"] == 0
+        assert overview_with_totals(client)["totals"]["analysis_results"] == 0
 
 
 async def test_consolidated_collection_counts_include_zero_and_reobserved_platforms(
@@ -513,11 +522,13 @@ async def test_consolidated_collection_counts_include_zero_and_reobserved_platfo
         )
     await session.commit()
     with TestClient(module.app) as client:
-        response = client.get(
+        first = client.get(
             "/status/api/overview", headers={"X-Internal-Token": "data-only-secret"}
-        )
-        assert response.status_code == 200
-        d = response.json()
+        ).json()
+        # 첫 응답은 합계를 기다리지 않는다. 최근 15분 수는 바로 센다.
+        assert first["totals"] is None and first["platforms"] == []
+        assert first["rates_15m"]["new_reviews"] == 1
+        d = overview_with_totals(client)
         assert d["totals"]["products"] == 3
         assert d["totals"]["reviews"] == 3
         assert d["rates_15m"]["new_reviews"] == 1

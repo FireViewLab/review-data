@@ -22,9 +22,12 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from review_data.core.browser import BrowserCollector
 from review_data.core.exceptions import AccessBlockedError, ParseError
 from review_data.core.models import Product, Review
+from review_data.core.raw_payload import from_html
 
 SEARCH_URL = "https://www.auction.co.kr/n/search"
 DETAIL_URL = "http://itempage3.auction.co.kr/DetailView.aspx"
+# 리뷰 원본에서 뺄 영역: 작성자와 사용자가 쓴 본문.
+_RAW_SKIP = ".text__writer, .box__review-text"
 REVIEW_API_PATH = "/WebService/ReviewService.asmx/GetReviewList"
 
 _BLOCKED_MARKER = "AUCTION_BLOCKED"
@@ -343,6 +346,7 @@ def _parse_review_page(raw_html: str, platform: str, product_id: str) -> list[Re
                 option=option_el.get_text(strip=True) if option_el else None,
                 images=images,
                 helpful_count=_parse_int(helpful_el.get_text() if helpful_el else None),
+                raw_payload=from_html(li, content, skip=_RAW_SKIP),
             )
         )
 

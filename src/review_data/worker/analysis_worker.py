@@ -8,7 +8,7 @@ import time
 from sqlalchemy.exc import SQLAlchemyError
 
 from review_data.core import v4_client
-from review_data.core.analysis_stream import AnalysisStreamClient, AnalysisStreamError
+from review_data.core.analysis_errors import AnalysisError
 from review_data.core.db.analysis_control import effective_analysis_settings
 from review_data.core.db.analysis_repository import AnalysisRepository
 from review_data.core.db.pipeline_control import analysis_stopped
@@ -71,63 +71,22 @@ async def _heartbeat(factory, claim, worker_id, lease_seconds):
 
 
 def _analysis_client(settings: Settings, payload: dict):
-    """계약이 v4면 v4 서비스, 아니면 기존 SSE 분석 서버로 보낸다."""
-    if settings.ai_contract_version == "v4":
-        return v4_client.V4AnalysisClient(
-            settings.v4_analyze_url,
-            settings.v4_internal_token.get_secret_value() if settings.v4_internal_token else "",
-            timeout=settings.v4_timeout_seconds,
-            model_version=payload.get("model_version"),
-            policy_version=payload.get("policy_version"),
-        )
-    return AnalysisStreamClient(
-        settings.ai_stream_url,
-        token=settings.ai_internal_token.get_secret_value() if settings.ai_internal_token else None,
-        timeout=settings.ai_timeout_seconds,
+    """v4 분석 서비스 클라이언트. 요청한 목표 버전을 함께 기억해 빈 입력의 결과에 쓴다."""
+    return v4_client.V4AnalysisClient(
+        settings.v4_analyze_url,
+        settings.v4_internal_token.get_secret_value() if settings.v4_internal_token else "",
+        timeout=settings.v4_timeout_seconds,
         model_version=payload.get("model_version"),
         policy_version=payload.get("policy_version"),
-        contract=settings.ai_contract_version,
     )
 
 
 async def _call(client, **kwargs):
-    """v4 오류를 분석 서버 오류와 같은 구분(원인·재시도)으로 바꿔 실패 처리·장애 감지를 공유한다."""
+    """v4 오류를 실패 처리·장애 감지가 쓰는 원인·재시도 구분으로 바꾼다."""
     try:
         return await client.analyze(**kwargs)
     except v4_client.V4Error as exc:
-        raise AnalysisStreamError(str(exc), retryable=exc.retryable, kind=exc.kind) from exc
-
-
-async def fill_v4(
-    factory,
-    settings: Settings,
-    job_id: int,
-    platform: str,
-    product_id: str,
-    reviews: list[dict],
-    *,
-    client=None,
-) -> int:
-    """v3.1 결과를 저장한 작업에 v4.0 결과를 채운다. 실패해도 v3.1 작업은 그대로 둔다."""
-    if not settings.v4_analyze_url or settings.v4_internal_token is None:
-        return 0
-    try:
-        response = await v4_client.analyze(
-            settings.v4_analyze_url,
-            settings.v4_internal_token.get_secret_value(),
-            platform,
-            product_id,
-            reviews,
-            timeout=settings.v4_timeout_seconds,
-            client=client,
-        )
-        async with factory() as session:
-            count = await AnalysisRepository(session).store_v4(job_id, response)
-            await session.commit()
-        return count
-    except Exception as exc:  # noqa: BLE001 - v4는 보조 결과라 어떤 실패도 v3.1 작업에 번지지 않게 한다
-        logger.warning("분석 작업 %s v4 결과 저장 실패: %s", job_id, exc)
-        return 0
+        raise AnalysisError(str(exc), retryable=exc.retryable, kind=exc.kind) from exc
 
 
 async def run_once(
@@ -178,7 +137,7 @@ async def run_once(
     request = None
     try:
         if not payload.get("reviews") or not claim["input_hash"]:
-            raise AnalysisStreamError("저장된 분석 입력이 없습니다.")
+            raise AnalysisError("저장된 분석 입력이 없습니다.")
         client = client or _analysis_client(settings, payload)
         heartbeat = asyncio.create_task(_heartbeat(factory, claim, worker_id, lease_seconds))
         request = asyncio.create_task(
@@ -204,24 +163,13 @@ async def run_once(
             raise TimeoutError
         response = request.result()
         async with factory() as session:
-            stored = await AnalysisRepository(session).complete(
-                claim, worker_id, response, settings
-            )
+            await AnalysisRepository(session).complete(claim, worker_id, response, settings)
             await session.commit()
         if guard is not None:
             guard.record(False)
-        if stored and settings.ai_contract_version != "v4":
-            await fill_v4(
-                factory,
-                settings,
-                claim["id"],
-                claim["platform"],
-                claim["product_id"],
-                payload["reviews"],
-            )
-    except (AnalysisStreamError, TimeoutError, SQLAlchemyError) as exc:
-        retryable = not isinstance(exc, AnalysisStreamError) or exc.retryable
-        if isinstance(exc, AnalysisStreamError):
+    except (AnalysisError, TimeoutError, SQLAlchemyError) as exc:
+        retryable = not isinstance(exc, AnalysisError) or exc.retryable
+        if isinstance(exc, AnalysisError):
             kind = exc.kind
         else:
             kind = "timeout" if isinstance(exc, TimeoutError) else "storage"
@@ -265,6 +213,7 @@ async def run_forever(
     guard = OutageGuard(settings)
     slots = settings.analysis_concurrency
     await asyncio.gather(
+        _refresh_loop(factory, settings, poll_interval=poll_interval),
         *(
             _slot(
                 factory,
@@ -273,24 +222,32 @@ async def run_forever(
                 settings=settings,
                 backfill_only=backfill_only,
                 guard=guard,
-                refresh=index == 0,
             )
             for index in range(slots)
-        )
+        ),
     )
 
 
-async def _slot(factory, worker_id, *, poll_interval, settings, backfill_only, guard, refresh):
-    while True:
-        if refresh:
-            try:
-                from review_data.core.service.analysis_refresh import AnalysisRefreshService
+async def _refresh_loop(factory, settings, *, poll_interval):
+    """재분석 대상 예약을 작업 처리와 따로 돌린다.
 
-                async with factory() as session:
-                    await AnalysisRefreshService(session, settings).run_once()
-                    await session.commit()
-            except Exception:
-                logger.warning("재분석 대상 예약 실패: 다음 주기에 다시 확인한다.")
+    예약이 오래 걸려도(목표 버전을 바꾼 직후 대상 생성) 슬롯은 계속 작업을 꺼낸다. 잠금을 다른 곳이
+    쥐고 있으면 기다리지 않고 다음 주기로 넘긴다.
+    """
+    from review_data.core.service.analysis_refresh import AnalysisRefreshService
+
+    while True:
+        try:
+            async with factory() as session:
+                await AnalysisRefreshService(session, settings).run_once(wait_for_lock=False)
+                await session.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning("재분석 대상 예약 실패: 다음 주기에 다시 확인한다.")
+        await asyncio.sleep(poll_interval)
+
+
+async def _slot(factory, worker_id, *, poll_interval, settings, backfill_only, guard):
+    while True:
         # 장애로 멈춘 동안에는 작업을 꺼내지 않아 대기 작업의 시도 횟수가 그대로 남는다.
         if wait := guard.wait_seconds():
             await asyncio.sleep(min(wait, poll_interval))

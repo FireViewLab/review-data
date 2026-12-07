@@ -90,6 +90,8 @@ class OhouseCollector(BrowserCollector):
 
     async def get_product(self, product_id: str) -> Product:
         url = PRODUCT_URL.format(product_id=product_id)
+        # 전체 리뷰 수만큼 받았다고 확인한 경우에만 True 로 바꾼다.
+        self.reviews_complete = False
         async with self.page() as page:
             await self._open_page(page, url)
             data = await self._read_product_page_data(page)
@@ -149,7 +151,8 @@ class OhouseCollector(BrowserCollector):
             if not isinstance(raw_reviews, list):
                 raise ParseError(f"[{self.platform}] 리뷰 목록 형식이 올바르지 않습니다.")
 
-            total_count = self._optional_int(review_data.get("totalCount")) or len(raw_reviews)
+            reported_total = self._optional_int(review_data.get("totalCount"))
+            total_count = reported_total or len(raw_reviews)
             page_number = 2
 
             while len(raw_reviews) < min(limit, total_count):
@@ -164,6 +167,14 @@ class OhouseCollector(BrowserCollector):
                     break
                 raw_reviews.extend(page_reviews)
                 page_number += 1
+
+            # 전체 리뷰 수를 알려주고, 그만큼 받았고, 상한으로 자르지 않을 때만 끝까지 받았다.
+            # 0건 상품은 totalCount 가 0이고 목록도 비어 있다.
+            self.reviews_complete = (
+                reported_total is not None
+                and len(raw_reviews) >= reported_total
+                and reported_total <= limit
+            )
 
         reviews: list[Review] = []
         seen_ids: set[str] = set()

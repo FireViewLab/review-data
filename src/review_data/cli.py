@@ -435,27 +435,55 @@ async def _run_analysis_refresh(retry_failed):
         typer.echo(json.dumps(result, ensure_ascii=False))
 
 
-@app.command("analysis-v4-backfill")
-def analysis_v4_backfill(
-    concurrency: int = typer.Option(4, "--concurrency", min=1, max=16),
-    max_jobs: int = typer.Option(0, "--max-jobs", min=0, help="0이면 전부"),
+@app.command("ops-check")
+def ops_check(
+    backup_dir: Annotated[
+        Path | None, typer.Option("--backup-dir", help="백업 나이도 확인할 폴더")
+    ] = None,
+    oldest_queued_minutes: int = typer.Option(120, "--oldest-queued-minutes", min=1),
+    stall_minutes: int = typer.Option(30, "--stall-minutes", min=1),
+    timeouts: int = typer.Option(10, "--timeouts", min=1),
+    backup_hours: int = typer.Option(26, "--backup-hours", min=1),
 ) -> None:
-    """이미 분석된 작업 중 v4.0 결과가 비어 있는 것을 채웁니다."""
+    """운영 장애를 점검합니다. 문제가 있으면 JSON을 출력하고 종료 코드 1로 끝납니다."""
     _require_env()
-    asyncio.run(_run_v4_backfill(concurrency, max_jobs))
+    from review_data.core.service.ops_check import Thresholds
+
+    limits = Thresholds(oldest_queued_minutes, stall_minutes, timeouts, backup_hours)
+    result = asyncio.run(_run_ops_check(backup_dir, limits))
+    typer.echo(json.dumps(result, ensure_ascii=False))
+    raise typer.Exit(0 if result["ok"] else 1)
 
 
-async def _run_v4_backfill(concurrency: int, max_jobs: int) -> None:
-    from review_data.core.service import v4_backfill
+async def _run_ops_check(backup_dir, limits):
+    from review_data.core.service.ops_check import collect, report
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     engine = create_engine()
     try:
-        result = await v4_backfill.run(
-            create_session_factory(engine),
-            get_settings(),
-            concurrency=concurrency,
-            max_jobs=max_jobs,
+        async with create_session_factory(engine)() as session:
+            facts = await collect(session, get_settings(), backup_dir=backup_dir)
+        return report(facts, limits)
+    finally:
+        await engine.dispose()
+
+
+@app.command("analysis-fill-input-signature")
+def analysis_fill_input_signature(
+    batch_size: int = typer.Option(500, "--batch-size", min=1, max=5000),
+    max_batches: int = typer.Option(0, "--max-batches", min=0, help="0이면 끝까지"),
+) -> None:
+    """서명이 빈 옛 분석 작업의 입력 서명을 묶음으로 나눠 채웁니다."""
+    _require_env()
+    asyncio.run(_run_fill_input_signature(batch_size, max_batches))
+
+
+async def _run_fill_input_signature(batch_size: int, max_batches: int) -> None:
+    from review_data.core.service.input_signature import fill_all
+
+    engine = create_engine()
+    try:
+        result = await fill_all(
+            create_session_factory(engine), batch_size=batch_size, max_batches=max_batches
         )
         typer.echo(json.dumps(result, ensure_ascii=False))
     finally:

@@ -35,7 +35,8 @@ def test_search_registers_and_catalog_auth_cursor_are_enforced(engine, monkeypat
         database_url=get_settings().database_url,
         internal_token="test-token",
         ai_analysis_enabled=True,
-        ai_stream_url="http://test.invalid/stream",
+        v4_analyze_url="http://v4.invalid/v4/analyze",
+        v4_internal_token="secret",
     )
     monkeypatch.setattr(module, "get_settings", lambda: settings)
     monkeypatch.setattr(v1, "get_settings", lambda: settings)
