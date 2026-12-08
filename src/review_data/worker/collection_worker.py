@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -37,7 +38,7 @@ from review_data.core.db.repository import (
     ReviewRepository,
 )
 from review_data.core.discovery import discover
-from review_data.core.exceptions import AccessBlockedError, CollectorError
+from review_data.core.exceptions import CollectorError
 from review_data.core.models import Product, Review
 from review_data.core.settings import Settings, get_settings
 
@@ -269,6 +270,24 @@ async def _heartbeat(session_factory: SessionFactory, claim: _Claim, lease_secon
             return
 
 
+# 수집기가 그대로 올리는 httpx 오류(403·429·5xx, 연결 끊김)도 수집기 오류처럼 단계 실패로 본다.
+# 예상치 못한 오류로 받으면 상품이 실패한 뒤 리뷰 단계를 건너뛰고 로그에 스택이 남는다.
+_STAGE_ERRORS = (CollectorError, httpx.HTTPError)
+
+
+def _stage_error(exc: Exception) -> str:
+    """작업 오류에 남길 문구.
+
+    httpx 상태 오류는 기본 문구에 안내 링크와 조회 조건이 붙어 길다. 코드와 경로만 남긴다.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        url = exc.request.url
+        return f"HTTP {exc.response.status_code} {url.host}{url.path}"
+    if isinstance(exc, httpx.HTTPError):
+        return f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    return str(exc)
+
+
 async def _collect(
     collector_cls: type[BaseCollector], claim: _Claim, settings: Settings
 ) -> _Collected:
@@ -278,11 +297,16 @@ async def _collect(
         async with collector_cls() as collector:
             try:
                 collected.product = await collector.get_product(claim.product_id)
-            except CollectorError as exc:
-                collected.failure_kinds.append(failure_kind(exc))
-                collected.errors.append(f"product: {exc}")
-                logger.warning("[%s/%s] 상품 수집 실패: %s", claim.platform, claim.product_id, exc)
-                if isinstance(exc, AccessBlockedError):
+            except _STAGE_ERRORS as exc:
+                kind = failure_kind(exc)
+                collected.failure_kinds.append(kind)
+                message = _stage_error(exc)
+                collected.errors.append(f"product: {message}")
+                logger.warning(
+                    "[%s/%s] 상품 수집 실패: %s", claim.platform, claim.product_id, message
+                )
+                # 차단 응답(403·429 포함) 뒤에 리뷰까지 요청하면 차단만 길어진다.
+                if kind == "blocked":
                     return collected
 
             try:
@@ -295,10 +319,13 @@ async def _collect(
                     claim.product_id, limit=collected.review_limit
                 )
                 collected.reviews_complete = collector.reviews_complete
-            except CollectorError as exc:
+            except _STAGE_ERRORS as exc:
                 collected.failure_kinds.append(failure_kind(exc))
-                collected.errors.append(f"review: {exc}")
-                logger.warning("[%s/%s] 리뷰 수집 실패: %s", claim.platform, claim.product_id, exc)
+                message = _stage_error(exc)
+                collected.errors.append(f"review: {message}")
+                logger.warning(
+                    "[%s/%s] 리뷰 수집 실패: %s", claim.platform, claim.product_id, message
+                )
     except Exception as exc:  # noqa: BLE001 - job 을 실패로 남기고 워커는 계속 돈다
         # 메시지가 비어 있는 예외(타임아웃 등)도 있어서 종류를 함께 남긴다.
         collected.failure_kinds.append(failure_kind(exc))
