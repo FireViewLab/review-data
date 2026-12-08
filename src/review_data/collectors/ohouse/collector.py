@@ -147,13 +147,19 @@ class OhouseCollector(BrowserCollector):
             if not isinstance(review_data, dict):
                 raise ParseError(f"[{self.platform}] 리뷰 데이터를 찾지 못했습니다.")
 
-            raw_reviews = review_data.get("reviews")
-            if not isinstance(raw_reviews, list):
-                raise ParseError(f"[{self.platform}] 리뷰 목록 형식이 올바르지 않습니다.")
-
             reported_total = self._optional_int(review_data.get("totalCount"))
-            total_count = reported_total or len(raw_reviews)
-            page_number = 2
+            raw_reviews = review_data.get("reviews")
+            if raw_reviews is None:
+                # 상품 페이지가 리뷰 건수만 싣고 목록은 싣지 않으면 리뷰 API 1페이지부터 받는다.
+                # 전체 수를 모르면 상한까지 받아 본다.
+                raw_reviews = []
+                total_count = limit if reported_total is None else reported_total
+                page_number = 1
+            elif isinstance(raw_reviews, list):
+                total_count = reported_total or len(raw_reviews)
+                page_number = 2
+            else:
+                raise ParseError(f"[{self.platform}] 리뷰 목록 형식이 올바르지 않습니다.")
 
             while len(raw_reviews) < min(limit, total_count):
                 await self.polite_wait()
