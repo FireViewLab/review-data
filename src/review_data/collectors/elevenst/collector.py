@@ -16,7 +16,7 @@ from datetime import datetime
 from bs4 import BeautifulSoup
 
 from review_data.core.base import BaseCollector
-from review_data.core.exceptions import ParseError
+from review_data.core.exceptions import ParseError, ProductNotFoundError
 from review_data.core.models import Product, Review
 from review_data.core.raw_payload import from_html
 
@@ -32,6 +32,9 @@ _XHR_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
 _RATING_RE = re.compile(r"평점 별\s*\d+\s*점\s*중\s*(\d+(?:\.\d+)?)")
 _DATE_RE = re.compile(r"(20\d{2})\.(\d{2})\.(\d{2})")
 _BG_URL_RE = re.compile(r"url\(['\"]?(https?://[^'\")]+)")
+# 판매 중지 상품은 200 응답에 안내 alert 와 history.back() 만 담는다.
+_BACK_ALERT_RE = re.compile(r"alert\(\s*['\"]([^'\"]{1,100})['\"]\s*\)\s*;?\s*history\.back\(")
+_LOGIN_HOST = "login.11st.co.kr"
 
 
 def _raw_payload(element, content: str) -> dict | None:
@@ -140,6 +143,7 @@ class ElevenstCollector(BaseCollector):
         # 구조가 바뀐 것이므로, 이름 없는 상품을 만들어 성공으로 넘기면 안 된다.
         name = data.get("name")
         if not name:
+            self._raise_if_unavailable(product_id, response)
             raise ParseError(
                 f"[{self.platform}] 상품 정보를 찾지 못했습니다 (product_id={product_id}). "
                 "없는 상품이거나 페이지 구조가 바뀌었습니다."
@@ -162,6 +166,24 @@ class ElevenstCollector(BaseCollector):
             review_count=review_count,
             rating=rating,
         )
+
+    def _raise_if_unavailable(self, product_id: str, response) -> None:
+        """판매 중지·성인 인증 상품은 상품 없음으로 알린다.
+
+        형식 변경(ParseError)으로 두면 짧은 간격으로 다시 시도하고, 차단으로 두면 플랫폼
+        전체 수집이 멈춘다. 공개 접근으로 볼 수 없는 상품이라 상품 없음이 맞다.
+        """
+        url = response.url
+        if url.host == _LOGIN_HOST and url.params.get("adultLoginRequired") == "Y":
+            raise ProductNotFoundError(
+                f"[{self.platform}] 성인 인증이 필요한 상품입니다 (product_id={product_id})."
+            )
+        match = _BACK_ALERT_RE.search(response.text)
+        if match:
+            raise ProductNotFoundError(
+                f"[{self.platform}] 상품 페이지가 열리지 않습니다 (product_id={product_id}): "
+                f"{match.group(1)}"
+            )
 
     def _extract_ld_json(self, html: str) -> dict:
         soup = BeautifulSoup(html, "lxml")

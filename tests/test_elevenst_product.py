@@ -6,6 +6,8 @@ import httpx
 import pytest
 
 from review_data.collectors.elevenst.collector import ElevenstCollector, _aggregate_rating
+from review_data.core.collection_failure import failure_kind
+from review_data.core.exceptions import ParseError, ProductNotFoundError
 from review_data.core.settings import Settings
 
 
@@ -28,12 +30,14 @@ def _detail_html(aggregate: dict | None) -> str:
     )
 
 
-async def _get_product(html: str):
-    def handler(request: httpx.Request) -> httpx.Response:
+async def _get_product(html: str, handler=None):
+    def default(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=html)
 
     collector = ElevenstCollector(Settings(_env_file=None, request_delay=0))
-    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector._client = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler or default), follow_redirects=True
+    )
     try:
         return await collector.get_product("123")
     finally:
@@ -83,3 +87,73 @@ def test_aggregate_rating_ignores_values_that_are_not_numbers(aggregate, expecte
 def test_aggregate_rating_not_an_object_is_ignored():
     assert _aggregate_rating({"aggregateRating": [4.5, 10]}) == (None, None)
     assert _aggregate_rating({"aggregateRating": "4.5"}) == (None, None)
+
+
+# 실제 응답에서 Cloudflare 스크립트만 뺐다.
+_DISCONTINUED_HTML = """<html>
+<head>
+    <title>11번가</title>
+    <script type='text/javascript'>
+        alert("판매되지 않는 상품입니다.");
+        history.back();
+    </script>
+</head>
+<body></body>
+</html>"""
+
+_ADULT_LOGIN = (
+    "https://login.11st.co.kr/auth/v2/login?isPopup=false&adultLoginRequired=Y"
+    "&returnURL=https%3A%2F%2Fmember.11st.co.kr%2Fcert%2Fadult"
+)
+
+
+def _redirect_to(location: str, html: str):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "www.11st.co.kr":
+            return httpx.Response(302, headers={"Location": location})
+        return httpx.Response(200, text=html)
+
+    return handler
+
+
+async def test_discontinued_product_is_not_found():
+    with pytest.raises(ProductNotFoundError, match="판매되지 않는 상품입니다") as caught:
+        await _get_product(_DISCONTINUED_HTML)
+
+    assert failure_kind(caught.value) == "not_found"
+
+
+async def test_adult_login_redirect_is_not_found_not_blocked():
+    # 차단으로 분류하면 11번가 전체 수집이 멈춘다. 상품 하나를 볼 수 없는 것이다.
+    handler = _redirect_to(_ADULT_LOGIN, "<html><title>로그인 - 11번가</title></html>")
+
+    with pytest.raises(ProductNotFoundError, match="성인 인증") as caught:
+        await _get_product("", handler)
+
+    assert failure_kind(caught.value) == "not_found"
+
+
+async def test_plain_login_redirect_stays_parse_error():
+    handler = _redirect_to(
+        "https://login.11st.co.kr/auth/v2/login?isPopup=false", "<html>로그인</html>"
+    )
+
+    with pytest.raises(ParseError) as caught:
+        await _get_product("", handler)
+
+    assert not isinstance(caught.value, ProductNotFoundError)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><body>없는 상품</body></html>",
+        # history.back() 없이 alert 만 있는 페이지는 판매 중지 안내로 보지 않는다.
+        "<html><script>alert('이벤트 안내');</script></html>",
+    ],
+)
+async def test_page_without_product_data_stays_parse_error(html):
+    with pytest.raises(ParseError, match="상품 정보를 찾지 못했습니다") as caught:
+        await _get_product(html)
+
+    assert failure_kind(caught.value) == "parse"
