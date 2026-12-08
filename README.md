@@ -26,7 +26,7 @@
 | 김하연 | 마켓컬리 | `collectors/kurly` | 구현됨 |
 | 김하연 | G마켓 | `collectors/gmarket` | 구현됨 · Cloudflare 차단 시 수집 불가 |
 | 남정현 | 옥션 | `collectors/auction` | 구현됨 · Cloudflare 차단 시 수집 불가 |
-| 남정현 | 무신사 | `collectors/musinsa` | 구현됨 |
+| 남정현 | 무신사 | `collectors/musinsa` | 구현됨 · 상품 상세 Cloudflare 차단으로 수집 불가 |
 | 남정현 | 쿠팡 | `collectors/coupang` | 검색은 파트너스 API 키 필요 · 상세·리뷰 차단 |
 | 정빈 | 11번가 | `collectors/elevenst` | 구현됨 |
 | 정빈 | 올리브영 | `collectors/oliveyoung` | 구현됨 |
@@ -46,10 +46,15 @@
 11번가 상품 상세의 리뷰 수·평점은 상품 페이지 JSON-LD의 `aggregateRating`에서 읽습니다.
 리뷰가 없는 상품은 리뷰 수 0, 평점 없음으로 저장합니다. 이 리뷰 수는 화면에 표시된 전체
 건수라 본문 없는 리뷰도 포함하므로, 저장된 리뷰 수와 정확히 같지 않을 수 있습니다.
+판매 중지 안내(`alert` 뒤 `history.back()`)만 오는 상품과 성인 인증 로그인 화면으로 넘어가는
+상품은 상품 없음으로 분류해 하루 뒤에 다시 시도합니다. 2026-12-08 운영 로그의 하루 11번가 상품 실패
+139건 중 표본으로 확인한 상품은 모두 이 두 경우였습니다. 플랫폼 전체를 멈추는 차단으로는 보지 않습니다.
 
 2026-10-07 운영 검증에서 에이블리 검색은 정상 응답했지만 테스트한 상품 상세는
 보안 화면으로 차단됐습니다. 검색 성공을 상품·리뷰 수집 성공으로 보지 않습니다.
 옥션·G마켓은 로컬과 GCP 모두 테스트 상품 상세가 HTTP 403으로 차단됐습니다.
+무신사는 2026-11-17 이후 운영 수집이 모두 상품 상세 HTTP 403으로 실패합니다. 2026-12-08
+확인에서 검색은 로컬·GCP 모두 정상이고, 상품 상세는 둘 다 403, 리뷰 API는 GCP에서만 403이었습니다.
 검증 결과와 후속 작업은 [로드맵](docs/projects/review-data/roadmap.md)을 참고합니다.
 
 ## 시작하기
@@ -184,6 +189,9 @@ pytest                          # DB 가 없으면 통합 테스트는 자동으
 ```
 
 DB 가 필요한 테스트까지 돌리려면 위 Postgres 컨테이너를 띄운 상태여야 합니다.
+테스트는 `DATABASE_URL`의 DB 이름에 `_test`를 붙인 별도 DB를 만들어 쓰고, `TEST_DATABASE_URL`로 직접 지정할 수도 있습니다.
+DB 가 없으면 `engine` fixture를 쓰는 테스트가 "로컬 Postgres에 연결할 수 없어" 사유로 skip 되고 실패는 없어야 합니다.
+CI 는 Postgres 를 띄우고 skip 이 하나라도 있으면 실패로 봅니다. 그래서 DB 가 필요한 새 테스트는 `engine`(또는 `session`·`session_factory`) fixture를 받아야 합니다.
 
 ## 구조
 
