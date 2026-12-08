@@ -26,7 +26,7 @@
 | 김하연 | 마켓컬리 | `collectors/kurly` | 구현됨 |
 | 김하연 | G마켓 | `collectors/gmarket` | 구현됨 · Cloudflare 차단 시 수집 불가 |
 | 남정현 | 옥션 | `collectors/auction` | 구현됨 · Cloudflare 차단 시 수집 불가 |
-| 남정현 | 무신사 | `collectors/musinsa` | 구현됨 |
+| 남정현 | 무신사 | `collectors/musinsa` | 구현됨 · 상품 상세 Cloudflare 차단으로 수집 불가 |
 | 남정현 | 쿠팡 | `collectors/coupang` | 검색은 파트너스 API 키 필요 · 상세·리뷰 차단 |
 | 정빈 | 11번가 | `collectors/elevenst` | 구현됨 |
 | 정빈 | 올리브영 | `collectors/oliveyoung` | 구현됨 |
@@ -50,6 +50,8 @@
 2026-10-07 운영 검증에서 에이블리 검색은 정상 응답했지만 테스트한 상품 상세는
 보안 화면으로 차단됐습니다. 검색 성공을 상품·리뷰 수집 성공으로 보지 않습니다.
 옥션·G마켓은 로컬과 GCP 모두 테스트 상품 상세가 HTTP 403으로 차단됐습니다.
+무신사는 2026-11-17 이후 운영 수집이 모두 상품 상세 HTTP 403으로 실패합니다. 2026-12-08
+확인에서 검색은 로컬·GCP 모두 정상이고, 상품 상세는 둘 다 403, 리뷰 API는 GCP에서만 403이었습니다.
 검증 결과와 후속 작업은 [로드맵](docs/projects/review-data/roadmap.md)을 참고합니다.
 
 ## 시작하기
