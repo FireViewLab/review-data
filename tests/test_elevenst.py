@@ -90,6 +90,20 @@ def test_parse_review_extracts_all_fields():
     assert review.helpful_count == 7
 
 
+def test_raw_payload_skips_split_review_body():
+    # 본문이 짧은 태그로 나뉘어 있어도 조각이 배지로 남지 않는다. 본문 밖 배지는 남는다.
+    html = REVIEW_LI.replace(
+        "생각보다 튼튼하고 좋아요", "<span>생각보다 튼튼하고</span> <span>좋아요</span>"
+    ).replace('<span class="date">', '<em>한달 사용</em><span class="date">')
+    element = BeautifulSoup(html, "lxml").select_one("li.review_list_element")
+    review = _collector()._parse_review("123", element)
+    assert review.content == "생각보다 튼튼하고 좋아요"
+    assert review.raw_payload == {
+        "attributes": {"data-productno": "123", "data-contmapno": "999888"},
+        "labels": ["평점 별 5점 중 4", "한달 사용", "2026.07.15"],
+    }
+
+
 def test_extract_ld_json():
     data = _collector()._extract_ld_json(DETAIL_HTML)
     assert data["name"] == "테스트 텀블러"

@@ -35,8 +35,12 @@ _BG_URL_RE = re.compile(r"url\(['\"]?(https?://[^'\")]+)")
 
 
 def _raw_payload(element, content: str) -> dict | None:
-    """11번가는 HTML이라 원본 객체가 없다. 작성자 영역을 뺀 data 속성과 배지 문구를 남긴다."""
-    return from_html(element, content, skip=".c_product_reviewer")
+    """11번가는 HTML이라 원본 객체가 없다. 작성자·본문 영역을 뺀 data 속성과 배지 문구를 남긴다.
+
+    본문이 짧은 태그로 나뉘어 있으면 조각마다 배지 길이 안에 들어 배지로 저장되므로 본문 영역도
+    뺀다(G마켓·옥션과 같다).
+    """
+    return from_html(element, content, skip=".c_product_reviewer, .cont_review_hide")
 
 
 def _to_int(text: str | None) -> int | None:
