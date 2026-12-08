@@ -186,6 +186,9 @@ pytest                          # DB 가 없으면 통합 테스트는 자동으
 ```
 
 DB 가 필요한 테스트까지 돌리려면 위 Postgres 컨테이너를 띄운 상태여야 합니다.
+테스트는 `DATABASE_URL`의 DB 이름에 `_test`를 붙인 별도 DB를 만들어 쓰고, `TEST_DATABASE_URL`로 직접 지정할 수도 있습니다.
+DB 가 없으면 `engine` fixture를 쓰는 테스트가 "로컬 Postgres에 연결할 수 없어" 사유로 skip 되고 실패는 없어야 합니다.
+CI 는 Postgres 를 띄우고 skip 이 하나라도 있으면 실패로 봅니다. 그래서 DB 가 필요한 새 테스트는 `engine`(또는 `session`·`session_factory`) fixture를 받아야 합니다.
 
 ## 구조
 
