@@ -9,7 +9,8 @@ from review_data.core.db import base
 from .conftest import DATABASE_URL
 
 
-async def test_db_errors_hide_parameters(monkeypatch):
+async def test_db_errors_hide_parameters(engine, monkeypatch):
+    # engine fixture는 테스트 DB에 연결할 수 없으면 건너뛰게 한다.
     settings = base.get_settings().model_copy(update={"database_url": DATABASE_URL})
     monkeypatch.setattr(base, "get_settings", lambda: settings)
     engine = base.create_engine()

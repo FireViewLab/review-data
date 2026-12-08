@@ -6,6 +6,7 @@ from datetime import datetime
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from review_data.api import app as app_module
 from review_data.api.sse import (
@@ -257,3 +258,26 @@ def test_last_event_id를_주면_이미_받은_리뷰는_건너뛴다(client):
     # 앞의 2건은 다시 보내지 않고, id 는 이어서 증가한다.
     assert reviews == [("r3", "3")]
     assert events[-1][1]["collected"] == 3
+
+
+def _unreadable_session_factory(error: Exception):
+    def factory():
+        raise error
+
+    return factory
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("Connect call failed"), SQLAlchemyError("test")],
+    ids=["연결_실패", "쿼리_실패"],
+)
+def test_수집_중지_상태를_읽지_못해도_스트림은_열린다(client, error):
+    """DB에 연결하지 못하면 asyncpg가 OSError를 올린다. 중지 확인 실패로 API를 막지 않는다."""
+
+    client.app.state.session_factory = _unreadable_session_factory(error)
+    response = client.get("/fake/products/p1/reviews/stream")
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert events[-1][0] == "done"

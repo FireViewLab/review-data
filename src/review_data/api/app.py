@@ -236,8 +236,9 @@ async def _ensure_collection_running(request: Request) -> None:
     try:
         async with request.app.state.session_factory() as session:
             stopped = await collection_stopped(session)
-    except SQLAlchemyError:
+    except (SQLAlchemyError, OSError):
         # 상태를 읽지 못하면 막지 않는다. 중지는 운영 편의 기능이라 DB 장애로 API까지 멈추지 않는다.
+        # DB 서버에 연결하지 못하면 asyncpg가 SQLAlchemy로 감싸지 않은 OSError를 올린다.
         logger.warning("운영 제어 상태를 읽지 못해 수집 중지 여부를 확인하지 못했습니다.")
         return
     if stopped:
