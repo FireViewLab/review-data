@@ -166,6 +166,87 @@ async def test_blocked_product_stops_followup_review_request(monkeypatch):
     review_request.assert_not_awaited()
 
 
+def _http_collector(product_error=None, review_error=None):
+    """상품·리뷰 단계에서 httpx 오류를 그대로 올리는 수집기(무신사·올리브영과 같은 방식)."""
+    from unittest.mock import AsyncMock
+
+    from review_data.core.base import BaseCollector
+    from review_data.core.models import Product
+
+    review_request = AsyncMock(side_effect=review_error, return_value=[])
+
+    class HttpCollector(BaseCollector):
+        platform = "http"
+
+        async def search_products(self, keyword, limit=20):
+            return []
+
+        async def get_product(self, product_id):
+            if product_error is not None:
+                raise product_error
+            return Product(
+                platform=self.platform, product_id=product_id, name="상품", url="https://x"
+            )
+
+        get_reviews = review_request
+
+    return HttpCollector, review_request
+
+
+def _page_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://shop.example.invalid/products/p?goodsNo=p&page=0")
+    response = httpx.Response(status, request=request)
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        return exc
+    raise AssertionError("상태 오류가 나야 한다")
+
+
+async def test_http_403_on_product_is_blocked_stage_failure(caplog):
+    from review_data.core.settings import Settings
+    from review_data.worker.collection_worker import _Claim, _collect
+
+    collector, review_request = _http_collector(product_error=_page_error(403))
+    with caplog.at_level("WARNING"):
+        result = await _collect(collector, _Claim(1, "http", "p", "w"), Settings(_env_file=None))
+
+    assert result.failure_kinds == ["blocked"]
+    # 안내 링크·조회 조건 없이 코드와 경로만 남는다.
+    assert result.errors == ["product: HTTP 403 shop.example.invalid/products/p"]
+    assert result.reviews is None
+    review_request.assert_not_awaited()
+    # 예상한 실패라 스택을 남기는 ERROR 로그가 없다.
+    assert not [r for r in caplog.records if r.levelname == "ERROR"]
+
+
+async def test_http_5xx_on_product_still_collects_reviews():
+    from review_data.core.settings import Settings
+    from review_data.worker.collection_worker import _Claim, _collect
+
+    collector, review_request = _http_collector(product_error=_page_error(503))
+    result = await _collect(collector, _Claim(1, "http", "p", "w"), Settings(_env_file=None))
+
+    assert result.failure_kinds == ["network"]
+    assert result.errors == ["product: HTTP 503 shop.example.invalid/products/p"]
+    assert result.product is None
+    assert result.reviews == []
+    review_request.assert_awaited_once()
+
+
+async def test_http_transport_error_on_reviews_keeps_product():
+    from review_data.core.settings import Settings
+    from review_data.worker.collection_worker import _Claim, _collect
+
+    collector, _ = _http_collector(review_error=httpx.ReadError(""))
+    result = await _collect(collector, _Claim(1, "http", "p", "w"), Settings(_env_file=None))
+
+    assert result.product is not None
+    assert result.reviews is None
+    assert result.failure_kinds == ["network"]
+    assert result.errors == ["review: ReadError"]
+
+
 async def test_zero_reviews_remains_success_without_cooldown(session_factory, monkeypatch):
     from review_data.core.base import BaseCollector
     from review_data.core.models import Product
