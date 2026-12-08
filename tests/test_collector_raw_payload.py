@@ -8,8 +8,12 @@
 import json
 
 import pytest
+from bs4 import BeautifulSoup
 
 from review_data.collectors.ably.collector import AblyCollector
+from review_data.collectors.auction.collector import _parse_review_page as parse_auction_page
+from review_data.collectors.elevenst.collector import ElevenstCollector
+from review_data.collectors.gmarket.collector import GmarketCollector
 from review_data.collectors.kurly.collector import KurlyCollector
 from review_data.collectors.musinsa.collector import _parse_review as parse_musinsa_review
 from review_data.collectors.naver.collector import parse_reviews as parse_naver_reviews
@@ -129,6 +133,54 @@ def _ably() -> Review:
     return AblyCollector()._parse_review(item, "123")
 
 
+# 본문은 짧은 태그로 나뉘어 있어 조각 하나하나가 배지 길이 안에 든다.
+SPLIT_BODY = (
+    "<span>배송이 빨랐고</span> <span>마감도 깔끔해서</span> <span>재구매 의사 있어요</span>"
+)
+
+
+def _elevenst() -> Review:
+    html = f"""
+    <li class="review_list_element" data-productno="123" data-contmapno="701">
+      <span class="c_product_reviewer">LEAK01</span>
+      <div class="c_product_review_cont"><span>평점 별 5점 중 4</span></div>
+      <div class="cont_review_hide">{SPLIT_BODY}</div>
+      <span class="date">2026.11.01</span><em>한달 사용</em>
+    </li>
+    """
+    element = BeautifulSoup(html, "lxml").select_one("li")
+    return ElevenstCollector()._parse_review("123", element)
+
+
+def _gmarket() -> Review:
+    html = f"""
+    <table><tbody><tr data-review-type="premium">
+      <td class="comment-content">
+        <p class="comment-tit"><span>LEAK 제목</span></p>
+        <span class="badge">프리미엄 상품평</span>
+        <p class="con">{SPLIT_BODY}</p>
+      </td>
+      <td class="info"><dl class="writer-info">
+        <dt>작성자 :</dt><dd><span>LEAK****</span></dd><dt>등록일 :</dt><dd>2026.11.01</dd>
+      </dl></td>
+    </tr></tbody></table>
+    """
+    (review,) = GmarketCollector()._parse_review_page("1", html)
+    return review
+
+
+def _auction() -> Review:
+    html = f"""
+    <ul><li class="list-item" data-review-seq="801" data-member-id="LEAK6" data-is-photo="Y">
+      <span class="text__writer">LEAK***</span>
+      <span class="text__badge">재구매</span>
+      <div class="box__review-text"><span class="text">{SPLIT_BODY}</span></div>
+    </li></ul>
+    """
+    (review,) = parse_auction_page(html, "auction", "A1")
+    return review
+
+
 PARSERS = {
     "oliveyoung": _oliveyoung,
     "naver": _naver,
@@ -136,6 +188,9 @@ PARSERS = {
     "ohouse": _ohouse,
     "musinsa": _musinsa,
     "ably": _ably,
+    "elevenst": _elevenst,
+    "gmarket": _gmarket,
+    "auction": _auction,
 }
 
 BODY_FRAGMENTS = ("배송이 빨랐고", "마감도 깔끔해서", "재구매 의사 있어요")
