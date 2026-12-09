@@ -259,6 +259,8 @@ class OhouseCollector(BrowserCollector):
             queries = next_data["props"]["pageProps"]["dehydratedState"]["queries"]
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
             raise ParseError(f"[{self.platform}] __NEXT_DATA__ 구조가 예상과 다릅니다.") from exc
+        if not isinstance(queries, list):
+            raise ParseError(f"[{self.platform}] __NEXT_DATA__ 구조가 예상과 다릅니다.")
 
         for query in queries:
             if not isinstance(query, dict):

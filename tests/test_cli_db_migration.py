@@ -7,7 +7,8 @@ fixture만 받아 스키마 준비만 보장한다.
 """
 
 from review_data.cli import _collect_products, _collect_reviews
-from review_data.collectors.auction import manual_entry
+from review_data.collectors.auction import manual_entry as auction_entry
+from review_data.core import manual_entry
 from review_data.core.base import BaseCollector
 from review_data.core.db.base import session_scope
 from review_data.core.db.repository import ProductRepository, ReviewRepository
@@ -57,7 +58,7 @@ async def test_manual_entry_saves_products(engine):
     products = [
         Product(platform="auction", product_id="manual-1", name="수동상품", url="https://x")
     ]
-    await manual_entry._save_products(products)
+    await manual_entry.save_products(products)
 
     async with session_scope() as session:
         row = await ProductRepository(session).get("auction", "manual-1")
@@ -70,10 +71,8 @@ async def test_manual_entry_reviews_creates_placeholder_product(engine, monkeypa
     answers = iter(["플레이스홀더 상품", "https://placeholder"])
     monkeypatch.setattr(manual_entry, "_ask", lambda *a, **k: next(answers))
 
-    reviews = [
-        Review(platform="auction", product_id="manual-2", review_id="mr1", content="좋아요")
-    ]
-    await manual_entry._save_reviews("manual-2", reviews)
+    reviews = [Review(platform="auction", product_id="manual-2", review_id="mr1", content="좋아요")]
+    await manual_entry.save_reviews(auction_entry.ENTRY, "manual-2", reviews)
 
     async with session_scope() as session:
         product_row = await ProductRepository(session).get("auction", "manual-2")
@@ -81,4 +80,5 @@ async def test_manual_entry_reviews_creates_placeholder_product(engine, monkeypa
 
     assert product_row is not None
     assert product_row.name == "플레이스홀더 상품"
+    assert product_row.reviews_last_collected_at is not None
     assert len(review_rows) == 1
