@@ -263,3 +263,25 @@ async def test_product_ignores_review_summary_that_is_not_json():
 
     assert product.review_count is None
 
+
+@pytest.mark.parametrize(
+    "json_ld",
+    [
+        [[{"@type": "BreadcrumbList"}, JSON_LD]],
+        [{"@context": "https://schema.org", "@graph": [{"@type": "WebPage"}, JSON_LD]}],
+    ],
+)
+async def test_product_finds_json_ld_in_list_or_graph(json_ld):
+    product = await _get_product(FakePage(json_ld=json_ld))
+
+    assert product.name == "린넨 셔츠 (JSON-LD)"
+    assert product.brand == "브랜드A"
+
+
+async def test_product_reads_price_from_offer_list():
+    offers = ["잘못된 항목", {"@type": "Offer", "price": 31900}]
+    page = FakePage(json_ld=[{**JSON_LD, "offers": offers}])
+
+    product = await _get_product(page)
+
+    assert product.price == 31900

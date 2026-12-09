@@ -309,6 +309,8 @@ class AblyCollector(BrowserCollector):
         )
         if price is None and isinstance(json_ld, dict):
             offers = json_ld.get("offers")
+            if isinstance(offers, list):
+                offers = next((offer for offer in offers if isinstance(offer, dict)), None)
             if isinstance(offers, dict):
                 price = self._optional_int(offers.get("price"))
 
@@ -482,6 +484,7 @@ class AblyCollector(BrowserCollector):
         raise ParseError(f"[{self.platform}] __NEXT_DATA__에서 상품 데이터를 찾지 못했습니다.")
 
     async def _read_product_json_ld(self, page: Page) -> dict[str, Any] | None:
+        candidates: list[object] = []
         for raw_data in await page.locator(
             'script[type="application/ld+json"]'
         ).all_text_contents():
@@ -489,8 +492,18 @@ class AblyCollector(BrowserCollector):
                 data = json.loads(raw_data)
             except json.JSONDecodeError:
                 continue
-            if isinstance(data, dict) and data.get("@type") == "Product":
-                return data
+            candidates.extend(data if isinstance(data, list) else [data])
+
+        # 한 script 에 여러 객체를 배열이나 @graph 로 묶어 싣는 페이지도 있다.
+        while candidates:
+            candidate = candidates.pop(0)
+            if not isinstance(candidate, dict):
+                continue
+            if candidate.get("@type") == "Product":
+                return candidate
+            graph = candidate.get("@graph")
+            if isinstance(graph, list):
+                candidates.extend(graph)
         return None
 
     def _parse_review(self, item: object, product_id: str) -> Review | None:
