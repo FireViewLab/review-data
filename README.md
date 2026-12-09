@@ -43,6 +43,12 @@
 `COUPANG_PARTNERS_SECRET_KEY`가 필요합니다. 결과는 최대 10개이고 평점·리뷰 수는 없습니다.
 상품 상세·리뷰 페이지는 차단돼 수집 오류로 반환합니다([검증 기록](docs/projects/review-data/validation/2026-10-16-coupang-access.md)).
 
+자동 수집이 막힌 쿠팡·옥션은 브라우저로 본 값을 손으로 넣는 수동 입력 도구가 있습니다.
+`python -m review_data.collectors.<coupang|auction>.manual_entry <products|reviews>`로 실행하고,
+입력값은 Product/Review 스키마로 검증해 다른 수집과 같은 테이블에 저장합니다. 리뷰를 넣을 상품이
+DB에 없으면 상품명·URL만 먼저 받아 상품을 만들고, 저장 뒤 분석 대기열에 올립니다.
+이미지 URL은 쉼표로 나누며 빈 항목은 버립니다.
+
 11번가 상품 상세의 리뷰 수·평점은 상품 페이지 JSON-LD의 `aggregateRating`에서 읽습니다.
 리뷰가 없는 상품은 리뷰 수 0, 평점 없음으로 저장합니다. 이 리뷰 수는 화면에 표시된 전체
 건수라 본문 없는 리뷰도 포함하므로, 저장된 리뷰 수와 정확히 같지 않을 수 있습니다.
