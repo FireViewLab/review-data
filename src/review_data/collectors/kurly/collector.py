@@ -405,6 +405,9 @@ class KurlyCollector(BaseCollector):
             if not raw_products:
                 break
 
+            # 페이지 정보가 없는데 같은 상품만 계속 돌아오면 끝나지 않으므로, 새 상품이
+            # 없는 페이지에서 멈춘다.
+            added = 0
             for raw_product in raw_products:
                 if len(products) >= limit:
                     break
@@ -419,6 +422,10 @@ class KurlyCollector(BaseCollector):
 
                 seen_product_ids.add(product.product_id)
                 products.append(product)
+                added += 1
+
+            if added == 0:
+                break
 
             if total_pages is not None and page >= total_pages:
                 break
