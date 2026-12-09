@@ -1,14 +1,11 @@
-"""쿠팡·옥션 수동 입력 도구의 입력 흐름과 저장."""
+"""쿠팡·옥션 수동 입력 도구의 입력 흐름. DB 저장은 test_cli_db_migration.py에서 본다."""
 
 import pytest
-from sqlalchemy import select
 
 from review_data.collectors.auction import manual_entry as auction_entry
 from review_data.collectors.coupang import manual_entry as coupang_entry
 from review_data.core import manual_entry
-from review_data.core.db.models import ProductRow, ReviewRow
 from review_data.core.manual_entry import ManualEntry
-from review_data.core.models import Review
 
 ENTRY = ManualEntry(platform="auction", product_id_hint="URL 의 itemno 값")
 
@@ -155,21 +152,3 @@ def test_main_saves_reviews_for_the_entered_product(answer, monkeypatch):
     manual_entry.main(ENTRY, ["reviews"])
 
     assert calls == [("auction", "B1", ["r1"])]
-
-
-async def test_save_reviews_creates_missing_product_first(answer, session):
-    answer("상품 하나", "https://example.com/1")
-    reviews = [Review(platform="auction", product_id="B1", review_id="r1", content="좋아요")]
-
-    await manual_entry.save_reviews(ENTRY, "B1", reviews)
-
-    product = await session.scalar(
-        select(ProductRow).where(ProductRow.platform == "auction", ProductRow.product_id == "B1")
-    )
-    assert product is not None
-    assert product.name == "상품 하나"
-    assert product.reviews_last_collected_at is not None
-    review_ids = (
-        await session.scalars(select(ReviewRow.review_id).where(ReviewRow.platform == "auction"))
-    ).all()
-    assert review_ids == ["r1"]
