@@ -5,7 +5,8 @@
 
 - 검색  : apis.11st.co.kr 통합검색 JSON API (groupName == "list" 인 정식 노출 상품만)
 - 상세  : 상품 페이지 HTML 안의 JSON-LD(application/ld+json) 파싱. 리뷰 수·평점은
-          aggregateRating 에서 읽는다.
+          aggregateRating 에서 읽는다. JSON-LD 가 없는 T다이렉트 기기 상품은
+          app.init({...}) 인자의 productFromOM 에서 읽는다.
 - 리뷰  : 상품 리뷰 목록 HTML 조각(review-list)을 pageNo 로 순회하며 수집
 """
 
@@ -35,6 +36,8 @@ _BG_URL_RE = re.compile(r"url\(['\"]?(https?://[^'\")]+)")
 # 판매 중지 상품은 200 응답에 안내 alert 와 history.back() 만 담는다.
 _BACK_ALERT_RE = re.compile(r"alert\(\s*['\"]([^'\"]{1,100})['\"]\s*\)\s*;?\s*history\.back\(")
 _LOGIN_HOST = "login.11st.co.kr"
+# T다이렉트 기기(휴대폰·스마트워치) 상품 페이지는 JSON-LD 없이 상품 정보를 이 호출 인자로 넘긴다.
+_APP_INIT_RE = re.compile(r"\bapp\.init\(\s*")
 
 
 def _raw_payload(element, content: str) -> dict | None:
@@ -81,6 +84,44 @@ def _aggregate_rating(data: dict) -> tuple[int | None, float | None]:
         rating = None
 
     return count, rating
+
+
+def _om_product_data(html: str) -> dict:
+    """app.init({...}) 인자의 productFromOM 객체. 없거나 읽을 수 없으면 빈 dict."""
+    match = _APP_INIT_RE.search(html)
+    if not match:
+        return {}
+    try:
+        data, _ = json.JSONDecoder().raw_decode(html, match.end())
+    except json.JSONDecodeError:
+        return {}
+    om = data.get("productFromOM") if isinstance(data, dict) else None
+    return om if isinstance(om, dict) else {}
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _om_price(om: dict) -> int | None:
+    price = _dict(om.get("productPrice"))
+    for key in ("finalDiscountPrice", "sellPrice"):
+        value = price.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def _om_thumbnail(om: dict) -> str | None:
+    images = _dict(om.get("productImage")).get("images")
+    if not isinstance(images, list) or not images:
+        return None
+    first = _dict(images[0])
+    for key in ("imageSize410Url", "imageSize64Url", "imageSize48Url"):
+        url = first.get(key)
+        if isinstance(url, str) and url:
+            return url
+    return None
 
 
 class ElevenstCollector(BaseCollector):
@@ -143,6 +184,9 @@ class ElevenstCollector(BaseCollector):
         # 구조가 바뀐 것이므로, 이름 없는 상품을 만들어 성공으로 넘기면 안 된다.
         name = data.get("name")
         if not name:
+            product = self._om_product(product_id, response.text)
+            if product is not None:
+                return product
             self._raise_if_unavailable(product_id, response)
             raise ParseError(
                 f"[{self.platform}] 상품 정보를 찾지 못했습니다 (product_id={product_id}). "
@@ -163,6 +207,35 @@ class ElevenstCollector(BaseCollector):
             price=offers.get("price"),
             thumbnail_url=data.get("image") or None,
             category=data.get("category") or None,
+            review_count=review_count,
+            rating=rating,
+        )
+
+    def _om_product(self, product_id: str, html: str) -> Product | None:
+        """T다이렉트 기기 상품 페이지에서 상품 정보를 읽는다. 상품명이 없으면 None."""
+        om = _om_product_data(html)
+        name = om.get("productName")
+        if not isinstance(name, str) or not name.strip():
+            return None
+
+        title = _dict(om.get("titleArea"))
+        # 화면 제목 영역 값이라 문자열로 온다. JSON-LD 와 같은 규칙(0점은 평점 없음)으로 읽는다.
+        review_count, rating = _aggregate_rating(
+            {
+                "aggregateRating": {
+                    "reviewCount": title.get("reviewCnt"),
+                    "ratingValue": title.get("reviewSatisfy"),
+                }
+            }
+        )
+
+        return Product(
+            platform=self.platform,
+            product_id=product_id,
+            name=name.strip(),
+            url=PRODUCT_PAGE.format(pid=product_id),
+            price=_om_price(om),
+            thumbnail_url=_om_thumbnail(om),
             review_count=review_count,
             rating=rating,
         )
