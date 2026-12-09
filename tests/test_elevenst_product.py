@@ -157,3 +157,96 @@ async def test_page_without_product_data_stays_parse_error(html):
         await _get_product(html)
 
     assert failure_kind(caught.value) == "parse"
+
+
+def _device_html(product_from_om: dict) -> str:
+    """T다이렉트 기기 상품 페이지 모양. JSON-LD 없이 app.init 인자에 상품 정보가 있다."""
+    data = {"productFromOM": product_from_om, "deviceInfo": {"categoryName": "WATCH"}}
+    return (
+        "<html><head><title>11번가</title></head><body>"
+        '<script src="/js/pcweb/omproduct/omProduct.js"></script>'
+        "<script>\n    handlebarHelper();\n"
+        f"    app.init({json.dumps(data, ensure_ascii=False)});\n"
+        "</script></body></html>"
+    )
+
+
+_DEVICE = {
+    "productNo": 123,
+    "productName": "테스트 스마트워치 64G",
+    "productPrice": {"sellPrice": 1254000, "finalDiscountPrice": 1204000},
+    "productImage": {
+        "images": [
+            {
+                "imageSize410Url": "https://cdn.example/600x600/t.webp",
+                "imageSize64Url": "https://cdn.example/64x64/t.webp",
+            }
+        ]
+    },
+    "titleArea": {"prdNm": "테스트 스마트워치 64G", "reviewCnt": "1,243", "reviewSatisfy": "4.9"},
+}
+
+
+async def test_device_product_without_json_ld_reads_app_init():
+    product = await _get_product(_device_html(_DEVICE))
+
+    assert product.name == "테스트 스마트워치 64G"
+    assert product.product_id == "123"
+    assert product.url == "https://www.11st.co.kr/products/123"
+    assert product.price == 1204000
+    assert product.thumbnail_url == "https://cdn.example/600x600/t.webp"
+    assert product.review_count == 1243
+    assert product.rating == 4.9
+
+
+async def test_device_product_without_reviews_has_no_rating():
+    device = {**_DEVICE, "titleArea": {"reviewCnt": "0", "reviewSatisfy": "0.0"}}
+
+    product = await _get_product(_device_html(device))
+
+    assert product.review_count == 0
+    assert product.rating is None
+
+
+async def test_device_product_falls_back_to_sell_price_and_skips_missing_fields():
+    device = {
+        "productName": "테스트 휴대폰",
+        "productPrice": {"sellPrice": 990000, "finalDiscountPrice": 0},
+        "productImage": {"images": []},
+        "titleArea": "제목",
+    }
+
+    product = await _get_product(_device_html(device))
+
+    assert product.price == 990000
+    assert product.thumbnail_url is None
+    assert product.review_count is None
+    assert product.rating is None
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        _device_html({**_DEVICE, "productName": " "}),
+        _device_html({**_DEVICE, "productName": None}),
+        '<html><script>app.init({"other": {}});</script></html>',
+        "<html><script>app.init({broken);</script></html>",
+        "<html><script>app.init([1, 2]);</script></html>",
+    ],
+)
+async def test_app_init_without_product_name_stays_parse_error(html):
+    with pytest.raises(ParseError, match="상품 정보를 찾지 못했습니다") as caught:
+        await _get_product(html)
+
+    assert failure_kind(caught.value) == "parse"
+
+
+async def test_json_ld_wins_over_app_init():
+    html = _detail_html({"ratingValue": 4.5, "reviewCount": 10}).replace(
+        "</body>", f"<script>app.init({json.dumps({'productFromOM': _DEVICE})});</script></body>"
+    )
+
+    product = await _get_product(html)
+
+    assert product.name == "테스트 텀블러"
+    assert product.price == 9900
