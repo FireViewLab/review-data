@@ -55,7 +55,8 @@ class KurlyCollector(BaseCollector):
                 f"kurly: 상품 {product_id}의 JSON 해석에 실패했습니다."
             ) from exc
 
-        page_props = data.get("props", {}).get("pageProps")
+        props = data.get("props") if isinstance(data, dict) else None
+        page_props = props.get("pageProps") if isinstance(props, dict) else None
 
         if not isinstance(page_props, dict):
             raise ParseError(
