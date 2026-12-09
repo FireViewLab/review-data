@@ -93,7 +93,8 @@ def collect_reviews(entry: ManualEntry) -> list[Review]:
             break
         content = _ask("리뷰 내용", required=True)
         images_raw = _ask("이미지 URL (쉼표로 구분, 선택)")
-        images = [u.strip() for u in images_raw.split(",")] if images_raw else []
+        # "a.jpg," 나 "a.jpg, ,b.jpg" 처럼 끝이나 사이가 비면 빈 문자열이 이미지로 저장된다.
+        images = [u.strip() for u in (images_raw or "").split(",") if u.strip()]
         reviews.append(
             Review(
                 platform=entry.platform,
