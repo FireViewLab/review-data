@@ -248,3 +248,128 @@ def test_product_page_without_name_is_format_change():
         GmarketCollector()._parse_product_page("12", "<html><body><p>빈 페이지</p></body></html>")
 
     assert failure_kind(caught.value) == "parse"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [None, "본문", {"status": "200", "text": ""}, {"status": 200, "text": None}],
+    ids=["none", "string", "status-not-int", "text-missing"],
+)
+async def test_review_response_with_unexpected_shape_is_format_change(result):
+    page = _page(evaluate=AsyncMock(return_value=result))
+
+    with pytest.raises(ParseError, match="형식이 예상과 다릅니다") as caught:
+        await _collector(page)._fetch_review_html(page, "/Review", "goodsCode=1&pageNo=1")
+
+    assert failure_kind(caught.value) == "parse"
+
+
+@pytest.mark.parametrize(
+    ("status", "text", "kind"),
+    [
+        (403, "", "blocked"),
+        (200, "<div class='cf-chl-widget'></div>", "blocked"),
+        (404, "", "not_found"),
+        (500, "", "network"),
+    ],
+)
+async def test_review_response_errors_are_classified(status, text, kind):
+    page = _page(evaluate=AsyncMock(return_value={"status": status, "text": text}))
+
+    with pytest.raises(ParseError) as caught:
+        await _collector(page)._fetch_review_html(page, "/Review", "goodsCode=1&pageNo=1")
+
+    assert failure_kind(caught.value) == kind
+
+
+async def test_review_request_sends_path_and_form_body():
+    page = _page(evaluate=AsyncMock(return_value={"status": 200, "text": "<table></table>"}))
+
+    html = await _collector(page)._fetch_review_html(page, "/Review", "goodsCode=1&pageNo=1")
+
+    assert html == "<table></table>"
+    assert page.evaluate.await_args.args[1] == {"path": "/Review", "body": "goodsCode=1&pageNo=1"}
+
+
+def _review_rows(count: int, start: int = 0) -> str:
+    return "".join(
+        f'<tr><td class="comment-content"><p class="con">리뷰 {start + i}</p></td></tr>'
+        for i in range(count)
+    )
+
+
+async def test_reviews_without_rows_or_empty_notice_are_format_change():
+    page = _page(
+        "<html><h1>상품</h1></html>",
+        "<html><h1>상품</h1></html>",
+        evaluate=AsyncMock(return_value={"status": 200, "text": "<div>새 구조</div>"}),
+    )
+    collector = _collector(page)
+
+    with pytest.raises(ParseError, match="상품평 행을 찾지 못했습니다"):
+        await collector.get_reviews("1")
+
+    assert collector.reviews_complete is False
+
+
+async def test_reviews_with_empty_notice_are_complete():
+    page = _page(
+        "<html><h1>상품</h1></html>",
+        "<html><h1>상품</h1></html>",
+        evaluate=AsyncMock(
+            return_value={"status": 200, "text": "<p>등록된 상품평이 없습니다.</p>"}
+        ),
+    )
+    collector = _collector(page)
+
+    assert await collector.get_reviews("1") == []
+    assert collector.reviews_complete is True
+
+
+async def test_full_first_page_without_page_count_is_format_change():
+    shell = f"<table>{_review_rows(10)}</table>"
+    page = _page(
+        "<html><h1>상품</h1></html>",
+        "<html><h1>상품</h1></html>",
+        evaluate=AsyncMock(return_value={"status": 200, "text": shell}),
+    )
+
+    with pytest.raises(ParseError, match="전체 페이지 수를 찾지 못했습니다"):
+        await _collector(page).get_reviews("1", limit=50)
+
+
+async def test_short_first_page_without_page_count_is_not_complete():
+    shell = f"<table>{_review_rows(3)}</table>"
+    page = _page(
+        "<html><h1>상품</h1></html>",
+        "<html><h1>상품</h1></html>",
+        evaluate=AsyncMock(return_value={"status": 200, "text": shell}),
+    )
+    collector = _collector(page)
+
+    reviews = await collector.get_reviews("1", limit=50)
+
+    assert [review.content for review in reviews] == ["리뷰 0", "리뷰 1", "리뷰 2"]
+    assert collector.reviews_complete is False
+    assert page.evaluate.await_count == 1
+
+
+async def test_reviews_stop_when_next_page_repeats_previous_rows():
+    first = f'<div data-total-page="3"></div><table>{_review_rows(10)}</table>'
+    page = _page(
+        "<html><h1>상품</h1></html>",
+        "<html><h1>상품</h1></html>",
+        evaluate=AsyncMock(
+            side_effect=[
+                {"status": 200, "text": first},
+                {"status": 200, "text": f"<table>{_review_rows(10)}</table>"},
+            ]
+        ),
+    )
+    collector = _collector(page)
+
+    reviews = await collector.get_reviews("1", limit=50)
+
+    assert len(reviews) == 10
+    assert collector.reviews_complete is False
+    assert page.evaluate.await_args.args[1]["body"] == "goodsCode=1&pageNo=2&totalPage=3"
