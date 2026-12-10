@@ -10,7 +10,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from review_data.collectors.naver.collector import NaverCollector
 from review_data.core.base import BaseCollector
-from review_data.core.browser import BrowserCollector
+from review_data.core.browser import BrowserCollector, playwright_error_reason
 from review_data.core.exceptions import NotSupportedError, ParseError
 from review_data.core.settings import Settings
 
@@ -212,6 +212,52 @@ async def test_context_close_error_is_translated(resources):
                 pass
     resources.browser.close.assert_awaited_once()
     resources.pw.stop.assert_awaited_once()
+
+
+CALL_LOG_ERROR = (
+    "Page.goto: net::ERR_CONNECTION_RESET at https://example.com/item\n"
+    "Call log:\n"
+    '  - navigating to "https://example.com/item", waiting until "domcontentloaded"'
+)
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (
+            PlaywrightError(CALL_LOG_ERROR),
+            "Page.goto: net::ERR_CONNECTION_RESET at https://example.com/item",
+        ),
+        (PlaywrightError("  한 줄 오류  "), "한 줄 오류"),
+        (PlaywrightError(""), "Error"),
+        (PlaywrightTimeoutError("\nCall log:"), "TimeoutError"),
+    ],
+)
+def test_playwright_error_reason_keeps_first_line(error, reason):
+    assert playwright_error_reason(error) == reason
+
+
+async def test_page_body_browser_error_drops_call_log(resources):
+    with pytest.raises(ParseError) as caught:
+        async with Browser(settings()) as collector:
+            async with collector.page():
+                raise PlaywrightError(CALL_LOG_ERROR)
+    message = str(caught.value)
+    assert message == (
+        "[test] 브라우저 수집 실패: "
+        "Page.goto: net::ERR_CONNECTION_RESET at https://example.com/item"
+    )
+    resources.context.close.assert_awaited_once()
+
+
+async def test_teardown_browser_error_drops_call_log(resources):
+    resources.browser.close.side_effect = PlaywrightError("close failed\nCall log:\n  - x")
+    collector = Browser(settings())
+    with pytest.raises(ParseError) as caught:
+        async with collector:
+            async with collector.page():
+                pass
+    assert str(caught.value) == "[test] 브라우저 종료 실패: close failed"
 
 
 @pytest.mark.parametrize("platform, status", [("naver", 501), ("test", 400)])

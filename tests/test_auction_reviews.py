@@ -1,6 +1,7 @@
 """옥션 리뷰 수집 완료 판정 (브라우저 없이 페이지별 리뷰 목록 조각만 흉내 낸다)."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -101,3 +102,55 @@ async def test_review_api_error_leaves_incomplete(monkeypatch):
     with pytest.raises(ParseError, match="HTTP 503"):
         await collector.get_reviews("123", limit=50)
     assert collector.reviews_complete is False
+
+
+_FULL_ROW = """
+<li class="list-item" data-review-seq="900">
+  <span class="text__writer">작성자</span>
+  <span class="text__date">2026.11.03</span>
+  <span class="text__option-selected">500ml / 실버</span>
+  <div class="box__star"><span class="image__star-fill" style="width: 90%"></span></div>
+  <div class="box__review-text"><p class="text">보온이 오래 가요</p></div>
+  <ul class="box__list-thumbnail">
+    <li><a style="background-image: url(https://image.auction.co.kr/r1.jpg)"></a></li>
+    <li><a style="background-color: #fff"></a></li>
+    <li><a style="background-image: url(https://image.auction.co.kr/r2.jpg)"></a></li>
+  </ul>
+  <div class="box__helpful"><span class="text__count">도움돼요 12</span></div>
+</li>
+"""
+
+_BARE_ROW = """
+<li class="list-item" data-review-seq="901">
+  <span class="text__date">어제</span>
+  <div class="box__star"><span class="image__star-fill" style="width: auto"></span></div>
+  <div class="box__review-text"><p class="text">무난해요</p></div>
+</li>
+"""
+
+
+async def test_review_fragment_fields_are_read(monkeypatch):
+    collector = _collector(monkeypatch, {1: f"<ul>{_FULL_ROW}{_BARE_ROW}</ul>"})
+
+    full, bare = await collector.get_reviews("A1", limit=50)
+
+    assert full.review_id == "900"
+    assert full.product_id == "A1"
+    assert full.content == "보온이 오래 가요"
+    assert full.rating == 4.5
+    assert full.written_at == datetime(2026, 11, 3)
+    assert full.option == "500ml / 실버"
+    assert full.images == [
+        "https://image.auction.co.kr/r1.jpg",
+        "https://image.auction.co.kr/r2.jpg",
+    ]
+    assert full.helpful_count == 12
+
+    # 날짜 형식이 다르거나 별점 폭이 없으면 해당 항목만 비우고 리뷰는 남긴다.
+    assert bare.content == "무난해요"
+    assert bare.rating is None
+    assert bare.written_at is None
+    assert bare.author is None
+    assert bare.option is None
+    assert bare.images == []
+    assert bare.helpful_count is None

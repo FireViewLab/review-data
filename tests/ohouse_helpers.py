@@ -46,6 +46,7 @@ class FakePage:
         next_data: str | None = None,
         review_results: list[Any] | None = None,
         goto_timeout: bool = False,
+        goto_error: Exception | None = None,
         selector_timeout: bool = False,
         title_timeout: bool = False,
     ) -> None:
@@ -57,6 +58,7 @@ class FakePage:
         self.next_data = next_data
         self.review_results = list(review_results or [])
         self.goto_timeout = goto_timeout
+        self.goto_error = goto_error
         self.selector_timeout = selector_timeout
         self.title_timeout = title_timeout
         self.visited: list[str] = []
@@ -72,6 +74,8 @@ class FakePage:
         self.visited.append(url)
         if self.goto_timeout:
             raise PlaywrightTimeoutError("goto timeout")
+        if self.goto_error is not None:
+            raise self.goto_error
         return None if self.status is None else FakeResponse(self.status)
 
     async def title(self) -> str:

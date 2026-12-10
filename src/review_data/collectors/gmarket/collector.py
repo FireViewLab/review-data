@@ -20,7 +20,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Response
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from review_data.core.browser import BrowserCollector
+from review_data.core.browser import BrowserCollector, playwright_error_reason
 from review_data.core.exceptions import AccessBlockedError, ParseError
 from review_data.core.models import Product, Review
 from review_data.core.raw_payload import from_html
@@ -148,6 +148,11 @@ class GmarketCollector(BrowserCollector):
             response = await page.goto(url, wait_until="domcontentloaded")
         except PlaywrightTimeoutError as exc:
             raise ParseError(f"{self.platform}: 페이지 응답 시간을 초과했습니다.") from exc
+        except PlaywrightError as exc:
+            # 연결 끊김 같은 브라우저 요청 오류. 상품평 요청과 같게 단계 실패로 남긴다.
+            raise ParseError(
+                f"{self.platform}: 페이지를 열지 못했습니다 ({playwright_error_reason(exc)})."
+            ) from exc
 
         html = await page.content()
         self._raise_if_blocked(response, html)

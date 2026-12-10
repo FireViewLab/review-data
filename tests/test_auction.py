@@ -257,3 +257,203 @@ async def test_invalid_review_payload_does_not_become_empty_success(collector_pa
     page.evaluate.return_value = None
     with pytest.raises(ParseError, match="응답 형식"):
         await collector.get_reviews("123")
+
+
+@pytest.mark.parametrize("method", ["search_products", "get_product", "get_reviews"])
+async def test_page_timeout_is_reported_as_timeout(collector_page, method):
+    from review_data.core.collection_failure import failure_kind
+
+    collector, page, closed = collector_page
+    timeout = PlaywrightTimeoutError("Timeout 30000ms exceeded.")
+    page.goto.side_effect = timeout
+
+    with pytest.raises(ParseError, match="응답 시간을 초과") as caught:
+        await getattr(collector, method)("123")
+
+    assert caught.value.__cause__ is timeout
+    assert failure_kind(caught.value) == "timeout"
+    page.wait_for_selector.assert_not_awaited()
+    page.evaluate.assert_not_awaited()
+    closed.assert_awaited_once()
+
+
+@pytest.mark.parametrize("method", ["search_products", "get_product", "get_reviews"])
+async def test_page_connection_error_is_stage_failure_with_first_line_only(collector_page, method):
+    from review_data.core.collection_failure import failure_kind
+
+    collector, page, closed = collector_page
+    page.goto.side_effect = PlaywrightError(
+        "net::ERR_CONNECTION_RESET at https://www.auction.co.kr/\nCall log:\n  - navigating"
+    )
+
+    with pytest.raises(ParseError) as caught:
+        await getattr(collector, method)("123")
+
+    message = str(caught.value)
+    assert "페이지를 열지 못했습니다 (net::ERR_CONNECTION_RESET" in message
+    assert "Call log" not in message
+    assert failure_kind(caught.value) == "network"
+    page.wait_for_selector.assert_not_awaited()
+    closed.assert_awaited_once()
+
+
+async def test_unmarked_review_request_error_is_stage_failure(collector_page):
+    collector, page, closed = collector_page
+    error = PlaywrightError("Target page, context or browser has been closed")
+    page.evaluate.side_effect = error
+
+    with pytest.raises(ParseError, match="리뷰 API 요청을 완료하지 못했습니다") as caught:
+        await collector.get_reviews("123")
+
+    assert caught.value.__cause__ is error
+    assert collector.reviews_complete is False
+    closed.assert_awaited_once()
+
+
+async def test_product_page_without_name_is_format_change(collector_page):
+    collector, page, closed = collector_page
+    page.content.return_value = '<h1 class="itemtit">  </h1><span class="price_real">1,000</span>'
+
+    with pytest.raises(ParseError, match="상품명을 찾지 못했습니다"):
+        await collector.get_product("123")
+
+    closed.assert_awaited_once()
+
+
+async def test_search_card_without_title_uses_link_text_or_is_skipped(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=A1">링크 이름</a></div>
+        </div>
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=B2"> </a></div>
+        </div>
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=C3"></a></div>
+          <span class="text--title">카드 이름</span>
+        </div>
+    """
+
+    products = await collector.search_products("텀블러")
+
+    assert [(p.product_id, p.name) for p in products] == [("A1", "링크 이름"), ("C3", "카드 이름")]
+
+
+def _card(href: str | None, body: str = "") -> str:
+    link = f'<a href="{href}">상품</a>' if href is not None else ""
+    return (
+        f'<div class="section--itemcard"><div class="area--itemcard_title">{link}</div>{body}</div>'
+    )
+
+
+async def test_search_card_fields_are_read(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = _card(
+        "https://itempage3.auction.co.kr/DetailView.aspx?itemno=E123abc",
+        """
+        <span class="text--title">스텐 텀블러 500ml</span>
+        <span class="text__brand"><span class="text">브랜드A</span>공식</span>
+        <img class="image--itemcard" src="//image.auction.co.kr/a.jpg">
+        <strong class="text__price-seller">12,900원</strong>
+        <div class="section--itemcard_info_shop"><span class="text">판매점</span></div>
+        <ul class="list--score"><li class="awards"><span class="for-a11y">평점 4.5</span></li></ul>
+        <span class="reviewcnt"><span class="text--reviewcnt">(1,234)</span></span>
+        """,
+    )
+
+    [product] = await collector.search_products("텀블러")
+
+    assert product.product_id == "E123abc"
+    assert product.name == "스텐 텀블러 500ml"
+    assert product.brand == "브랜드A"
+    assert product.seller == "판매점"
+    assert product.price == 12900
+    assert product.thumbnail_url == "https://image.auction.co.kr/a.jpg"
+    assert product.rating == 4.5
+    assert product.review_count == 1234
+
+
+async def test_search_card_without_optional_fields_keeps_empty_values(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = _card(
+        "//x/?itemno=A1",
+        """
+        <span class="text--title">텀블러</span>
+        <span class="text__brand"> </span>
+        <ul class="list--score"><li class="awards"><span class="for-a11y">평점 없음</span></li></ul>
+        <span class="reviewcnt"><span class="text--reviewcnt">()</span></span>
+        """,
+    )
+
+    [product] = await collector.search_products("텀블러")
+
+    assert product.brand is None
+    assert product.seller is None
+    assert product.price is None
+    assert product.thumbnail_url is None
+    assert product.rating is None
+    assert product.review_count is None
+
+
+async def test_search_skips_cards_without_item_link_and_stops_at_limit(collector_page):
+    collector, page, _ = collector_page
+    named = '<span class="text--title">이름</span>'
+    page.content.return_value = "".join(
+        [
+            _card(None, named),
+            _card("//x/?itemname=abc", named),
+            _card("//x/?itemno=-", named),
+            _card("//x/?itemno=A1", named),
+            _card("//x/?itemno=A2", named),
+            _card("//x/?itemno=A3", named),
+        ]
+    )
+
+    products = await collector.search_products("텀블러", limit=2)
+
+    assert [p.product_id for p in products] == ["A1", "A2"]
+
+
+async def test_product_detail_fields_are_read(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <a class="now">생활용품</a><a class="now">주방용품</a>
+        <h1 class="itemtit">스텐 텀블러 500ml</h1>
+        <span class="text__brand">브랜드A</span>
+        <strong class="price_real">12,900원</strong>
+        <a class="link__seller">판매점</a>
+        <div class="box__viewer-container"><img src="https://image.auction.co.kr/a.jpg"></div>
+        <a class="anchor__review"><span class="text__review-count">리뷰 (321)</span></a>
+        <span class="text__value">배송 2일</span>
+        <span class="text__value">평점 4.7</span>
+    """
+
+    product = await collector.get_product("E123abc")
+
+    assert product.url.endswith("DetailView.aspx?itemno=E123abc")
+    assert product.name == "스텐 텀블러 500ml"
+    assert product.brand == "브랜드A"
+    assert product.seller == "판매점"
+    assert product.price == 12900
+    assert product.thumbnail_url == "https://image.auction.co.kr/a.jpg"
+    assert product.category == "생활용품 > 주방용품"
+    assert product.review_count == 321
+    assert product.rating == 4.7
+
+
+async def test_product_detail_without_optional_fields_keeps_empty_values(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <h1 class="itemtit">텀블러</h1><span class="text__value">배송 2일</span>
+    """
+
+    product = await collector.get_product("A1")
+
+    assert product.brand is None
+    assert product.seller is None
+    assert product.price is None
+    assert product.thumbnail_url is None
+    assert product.category is None
+    assert product.review_count is None
+    assert product.rating is None
