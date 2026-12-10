@@ -221,6 +221,17 @@ def parse_related(
     return list(found)[:limit]
 
 
+async def _json_or_none(response: Response) -> Any:
+    """응답 본문을 JSON 으로 읽고, JSON 이 아니면 None 을 돌려준다.
+
+    응답 처리기에서 난 예외는 수집 실패로 이어지지 않고 로그에만 남으므로 여기서 거른다.
+    """
+    try:
+        return await response.json()
+    except (ValueError, TypeError):
+        return None
+
+
 @dataclass
 class _PageCapture:
     """상품 페이지 한 번 방문에서 받은 응답들."""
@@ -315,13 +326,14 @@ class NaverCollector(BrowserCollector):
                     capture.review_error_status = response.status
                 return
             if capture.product is None and product_path.search(response.url):
-                capture.product = await response.json()
+                # 형식이 다른 응답은 받지 않은 것으로 두어 상품 정보 대기에서 형식 오류로 끝낸다.
+                payload = await _json_or_none(response)
+                if not isinstance(payload, dict):
+                    return
+                capture.product = payload
                 capture.product_ready.set()
             elif capture.reviews is None and review_response_path(response.url):
-                try:
-                    payload = await response.json()
-                except (ValueError, TypeError):
-                    return
+                payload = await _json_or_none(response)
                 if not isinstance(payload, dict) or not isinstance(payload.get("contents"), list):
                     return
                 capture.reviews = payload
@@ -330,7 +342,9 @@ class NaverCollector(BrowserCollector):
                 )
                 capture.reviews_ready.set()
             elif any(path in response.url for path in RELATED_PATHS):
-                capture.related.append(await response.json())
+                payload = await _json_or_none(response)
+                if payload is not None:
+                    capture.related.append(payload)
 
         async with self.page() as page:
             page.on("response", on_response)
