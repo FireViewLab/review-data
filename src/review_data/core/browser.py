@@ -23,6 +23,11 @@ from review_data.core.base import DEFAULT_HEADERS, BaseCollector
 from review_data.core.exceptions import ParseError
 
 
+def playwright_error_reason(exc: BaseException) -> str:
+    """Playwright 오류 문구의 첫 줄. 뒤에 붙는 호출 기록 여러 줄은 버린다."""
+    return next(iter(str(exc).splitlines()), "").strip() or type(exc).__name__
+
+
 class BrowserCollector(BaseCollector):
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
@@ -58,7 +63,9 @@ class BrowserCollector(BaseCollector):
                 if playwright is not None:
                     await playwright.stop()
         except PlaywrightError as exc:
-            raise ParseError(f"[{self.platform}] 브라우저 종료 실패: {exc}") from exc
+            raise ParseError(
+                f"[{self.platform}] 브라우저 종료 실패: {playwright_error_reason(exc)}"
+            ) from exc
 
     @asynccontextmanager
     async def page(self) -> AsyncIterator[Page]:
@@ -87,4 +94,6 @@ class BrowserCollector(BaseCollector):
                     if not failed:
                         raise
         except PlaywrightError as exc:
-            raise ParseError(f"[{self.platform}] 브라우저 수집 실패: {exc}") from exc
+            raise ParseError(
+                f"[{self.platform}] 브라우저 수집 실패: {playwright_error_reason(exc)}"
+            ) from exc
