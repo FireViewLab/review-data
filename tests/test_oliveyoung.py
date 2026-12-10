@@ -345,3 +345,82 @@ async def test_get_product_http_error_is_raised():
 
     with pytest.raises(httpx.HTTPStatusError):
         await _product_with(handler)
+
+
+# --- 리뷰 응답 ---------------------------------------------------------------
+
+
+def test_parse_date_without_date_pattern():
+    assert _parse_date("어제") is None
+
+
+async def test_reviews_follow_cursor_and_skip_duplicates():
+    bodies: list[dict] = []
+    pages = iter(
+        [
+            {**_page(0, 3, True), "nextCursorId": 3, "nextCursorScore": 0.5},
+            {
+                "goodsReviewList": [
+                    {**REVIEW_ITEM, "reviewId": 2},
+                    "문자열 항목",
+                    {**REVIEW_ITEM, "reviewId": 3, "content": ""},
+                    {**REVIEW_ITEM, "reviewId": 4},
+                ],
+                "hasNext": False,
+            },
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": next(pages)})
+
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    collector.polite_wait = _noop
+    try:
+        reviews = await collector.get_reviews("A1", limit=50)
+    finally:
+        await collector._client.aclose()
+
+    assert [r.review_id for r in reviews] == ["0", "1", "2", "4"]
+    assert collector.reviews_complete is True
+    assert "cursorId" not in bodies[0]
+    assert bodies[1]["cursorId"] == 3
+    assert bodies[1]["cursorScore"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<html>blocked</html>",
+        b'"text"',
+        b'{"data": []}',
+        b'{"data": {"goodsReviewList": {"reviewId": 1}}}',
+    ],
+)
+async def test_reviews_unexpected_response_is_parse_error(body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body)
+
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(ParseError):
+            await collector.get_reviews("A1", limit=10)
+    finally:
+        await collector._client.aclose()
+    assert collector.reviews_complete is False
+
+
+async def test_reviews_http_error_is_raised():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await collector.get_reviews("A1", limit=10)
+    finally:
+        await collector._client.aclose()
