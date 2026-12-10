@@ -5,10 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from review_data.core.exceptions import ParseError
+from review_data.core.exceptions import AccessBlockedError, ParseError
 from tests.naver_helpers import (
     GROUP_REVIEW_API,
     PRODUCT_API,
+    RELATED_API,
     REVIEW_API,
     FakePage,
     FakeResponse,
@@ -137,3 +138,93 @@ async def test_missing_review_tab_without_reviews_is_a_format_error(monkeypatch)
     with pytest.raises(ParseError, match="리뷰 목록을 받지 못했습니다: "):
         await collector.get_reviews(PRODUCT_ID, limit=50)
     assert page.tab_clicks == 0
+
+
+def _product_page(**kwargs) -> FakePage:
+    return FakePage(
+        on_open=[FakeResponse(PRODUCT_API, _load("product.json"))],
+        on_tab=[FakeResponse(REVIEW_API, _load("reviews.json"))],
+        **kwargs,
+    )
+
+
+async def test_related_products_scroll_and_reuse_visit(monkeypatch):
+    page = _product_page(
+        on_scroll=[
+            FakeResponse(RELATED_API, NotJson()),
+            FakeResponse(RELATED_API, _load("related.json")),
+        ]
+    )
+    collector = collector_with_pages(monkeypatch, page)
+
+    related = await collector.related_products(PRODUCT_ID, limit=20)
+    # 관련 상품을 받아 둔 방문은 상품·리뷰 수집에도 그대로 쓴다.
+    await collector.get_product(PRODUCT_ID)
+    await collector.get_reviews(PRODUCT_ID, limit=50)
+
+    assert related
+    assert all(item.startswith("zinus:") for item in related)
+    assert PRODUCT_ID not in related
+    assert page.scrolls > 0
+    assert len(page.visited) == 1
+
+
+async def test_related_products_revisit_when_first_visit_did_not_scroll(monkeypatch):
+    first = _product_page()
+    second = _product_page(on_scroll=[FakeResponse(RELATED_API, _load("related.json"))])
+    collector = collector_with_pages(monkeypatch, first, second)
+
+    await collector.get_product(PRODUCT_ID)
+    related = await collector.related_products(PRODUCT_ID, limit=20)
+
+    assert related
+    assert first.scrolls == 0
+    assert second.scrolls > 0
+
+
+async def test_related_products_need_store_identity(monkeypatch):
+    data = _load("product.json")
+    data["channel"] = {"channelName": "지누스몰"}
+    page = FakePage(
+        on_open=[FakeResponse(PRODUCT_API, data)],
+        on_scroll=[FakeResponse(RELATED_API, _load("related.json"))],
+    )
+    collector = collector_with_pages(monkeypatch, page)
+
+    with pytest.raises(ParseError, match="스토어 정보를 찾지 못했습니다"):
+        await collector.related_products(PRODUCT_ID, limit=20)
+
+
+async def test_zero_limits_do_not_open_page(monkeypatch):
+    collector = collector_with_pages(monkeypatch)
+
+    assert await collector.get_reviews(PRODUCT_ID, limit=0) == []
+    assert await collector.related_products(PRODUCT_ID, limit=0) == []
+
+
+@pytest.mark.parametrize(
+    ("page", "error", "message"),
+    [
+        (FakePage(status=429), AccessBlockedError, "HTTP 429"),
+        (FakePage(html="<div>보안 확인을 완료해 주세요</div>"), AccessBlockedError, "차단"),
+        (FakePage(final_url="https://nid.naver.com/nidlogin.login"), AccessBlockedError, "차단"),
+        (FakePage(status=404), ParseError, "HTTP 404"),
+        (FakePage(goto_timeout=True), ParseError, "시간이 초과"),
+        (FakePage(status=None), ParseError, "상품 정보 응답을 받지 못했습니다"),
+    ],
+)
+async def test_page_open_failures(monkeypatch, page, error, message):
+    collector = collector_with_pages(monkeypatch, page)
+
+    with pytest.raises(error, match=message):
+        await collector.get_product(PRODUCT_ID)
+
+
+async def test_failed_visit_is_not_reused(monkeypatch):
+    collector = collector_with_pages(monkeypatch, FakePage(status=429), _product_page())
+
+    with pytest.raises(AccessBlockedError):
+        await collector.get_product(PRODUCT_ID)
+    product = await collector.get_product(PRODUCT_ID)
+
+    assert product.product_id == PRODUCT_ID
