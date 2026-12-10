@@ -413,3 +413,47 @@ async def test_search_skips_cards_without_item_link_and_stops_at_limit(collector
     products = await collector.search_products("텀블러", limit=2)
 
     assert [p.product_id for p in products] == ["A1", "A2"]
+
+
+async def test_product_detail_fields_are_read(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <a class="now">생활용품</a><a class="now">주방용품</a>
+        <h1 class="itemtit">스텐 텀블러 500ml</h1>
+        <span class="text__brand">브랜드A</span>
+        <strong class="price_real">12,900원</strong>
+        <a class="link__seller">판매점</a>
+        <div class="box__viewer-container"><img src="https://image.auction.co.kr/a.jpg"></div>
+        <a class="anchor__review"><span class="text__review-count">리뷰 (321)</span></a>
+        <span class="text__value">배송 2일</span>
+        <span class="text__value">평점 4.7</span>
+    """
+
+    product = await collector.get_product("E123abc")
+
+    assert product.url.endswith("DetailView.aspx?itemno=E123abc")
+    assert product.name == "스텐 텀블러 500ml"
+    assert product.brand == "브랜드A"
+    assert product.seller == "판매점"
+    assert product.price == 12900
+    assert product.thumbnail_url == "https://image.auction.co.kr/a.jpg"
+    assert product.category == "생활용품 > 주방용품"
+    assert product.review_count == 321
+    assert product.rating == 4.7
+
+
+async def test_product_detail_without_optional_fields_keeps_empty_values(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <h1 class="itemtit">텀블러</h1><span class="text__value">배송 2일</span>
+    """
+
+    product = await collector.get_product("A1")
+
+    assert product.brand is None
+    assert product.seller is None
+    assert product.price is None
+    assert product.thumbnail_url is None
+    assert product.category is None
+    assert product.review_count is None
+    assert product.rating is None
