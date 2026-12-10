@@ -15,6 +15,7 @@ from datetime import datetime
 from bs4 import BeautifulSoup
 
 from review_data.core.base import BaseCollector
+from review_data.core.exceptions import ParseError
 from review_data.core.models import Product, Review
 from review_data.core.raw_payload import sanitize
 
@@ -48,6 +49,20 @@ _CATEGORY_RE = re.compile(r'middleCategoryName\\?":\\?"([^"\\]+)')
 _DATE_RE = re.compile(r"(\d{4})\.(\d{2})\.(\d{2})")
 
 
+def _response_data(response, target: str) -> dict:
+    """공개 API 응답의 data 객체를 꺼낸다. 구조가 다르면 형식 변경으로 알린다."""
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ParseError(f"oliveyoung: {target} 응답을 JSON으로 해석하지 못했습니다.") from exc
+    if not isinstance(payload, dict):
+        raise ParseError(f"oliveyoung: {target} 응답 구조가 예상과 다릅니다.")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise ParseError(f"oliveyoung: {target} 응답의 data 구조가 예상과 다릅니다.")
+    return data
+
+
 def _parse_date(text: str | None) -> datetime | None:
     if not text:
         return None
@@ -78,9 +93,15 @@ class OliveyoungCollector(BaseCollector):
         response = await self.client.post(SEARCH_API, json=body, headers=_API_HEADERS)
         response.raise_for_status()
 
-        goods = response.json().get("data", {}).get("oliveGoods", {}).get("data", [])
+        data = _response_data(response, f"검색어 {keyword!r}의 검색")
+        olive_goods = data.get("oliveGoods")
+        goods = olive_goods.get("data") if isinstance(olive_goods, dict) else None
+        if not isinstance(goods, list):
+            raise ParseError(f"oliveyoung: 검색어 {keyword!r}의 상품 목록 구조가 예상과 다릅니다.")
         products: list[Product] = []
         for item in goods:
+            if not isinstance(item, dict):
+                continue
             product = self._parse_search_item(item)
             if product is not None:
                 products.append(product)
@@ -172,9 +193,13 @@ class OliveyoungCollector(BaseCollector):
 
             response = await self.client.post(REVIEW_API, json=body, headers=_API_HEADERS)
             response.raise_for_status()
-            data = response.json().get("data", {})
+            data = _response_data(response, f"상품 {product_id}의 리뷰")
 
             items = data.get("goodsReviewList") or []
+            if not isinstance(items, list):
+                raise ParseError(
+                    f"oliveyoung: 상품 {product_id}의 리뷰 목록 구조가 예상과 다릅니다."
+                )
             if not items:
                 # 첫 페이지가 비었고 다음 페이지도 없으면 리뷰가 없는 상품이다. 그 밖의 빈
                 # 페이지는 도중에 끊긴 것일 수 있다.
@@ -183,6 +208,8 @@ class OliveyoungCollector(BaseCollector):
 
             stopped_mid_page = False
             for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    continue
                 review = self._parse_review(product_id, item)
                 if review is None or review.review_id in seen:
                     continue
