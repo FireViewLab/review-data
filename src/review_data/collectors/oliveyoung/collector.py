@@ -146,6 +146,10 @@ class OliveyoungCollector(BaseCollector):
         soup = BeautifulSoup(html, "lxml")
 
         name = self._meta(soup, "og:title").removesuffix(" | 올리브영").strip()
+        if not name:
+            # 상품명이 없으면 표준 모델 검증에서 예상치 못한 오류로 끝난다. 페이지 구조가
+            # 바뀐 것으로 알린다.
+            raise ParseError(f"oliveyoung: 상품 {product_id} 페이지에서 상품명을 찾지 못했습니다.")
         thumbnail = self._meta(soup, "og:image") or None
         brand = self._first(_BRAND_RE, html)
         price = self._first(_PRICE_RE, html)
