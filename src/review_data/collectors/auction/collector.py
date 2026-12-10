@@ -204,6 +204,10 @@ class AuctionCollector(BrowserCollector):
             product_id = match.group(1)
 
             name_el = card.select_one(".text--title")
+            name = (name_el or link).get_text(strip=True)
+            if not name:
+                # 상품명 없는 카드 하나로 검색 전체가 모델 검증 오류로 끝나지 않게 건너뛴다.
+                continue
             thumb_el = card.select_one("img.image--itemcard")
             price_el = card.select_one(".text__price-seller")
             seller_el = card.select_one(".section--itemcard_info_shop .text")
@@ -214,7 +218,7 @@ class AuctionCollector(BrowserCollector):
                 Product(
                     platform=self.platform,
                     product_id=product_id,
-                    name=name_el.get_text(strip=True) if name_el else "",
+                    name=name,
                     url=link["href"],
                     brand=_brand_text(card),
                     seller=seller_el.get_text(strip=True) if seller_el else None,
@@ -237,6 +241,9 @@ class AuctionCollector(BrowserCollector):
         soup = BeautifulSoup(content, "lxml")
 
         name_el = soup.select_one("h1.itemtit")
+        name = name_el.get_text(strip=True) if name_el else ""
+        if not name:
+            raise ParseError(f"{self.platform}: 상품 페이지에서 상품명을 찾지 못했습니다.")
         price_el = soup.select_one(".price_real")
         seller_el = soup.select_one("a.link__seller")
         thumb_el = soup.select_one(".box__viewer-container img")
@@ -249,7 +256,7 @@ class AuctionCollector(BrowserCollector):
         return Product(
             platform=self.platform,
             product_id=product_id,
-            name=name_el.get_text(strip=True) if name_el else "",
+            name=name,
             url=url,
             brand=_brand_text(soup),
             seller=seller_el.get_text(strip=True) if seller_el else None,

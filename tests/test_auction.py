@@ -308,3 +308,33 @@ async def test_unmarked_review_request_error_is_stage_failure(collector_page):
     assert caught.value.__cause__ is error
     assert collector.reviews_complete is False
     closed.assert_awaited_once()
+
+
+async def test_product_page_without_name_is_format_change(collector_page):
+    collector, page, closed = collector_page
+    page.content.return_value = '<h1 class="itemtit">  </h1><span class="price_real">1,000</span>'
+
+    with pytest.raises(ParseError, match="상품명을 찾지 못했습니다"):
+        await collector.get_product("123")
+
+    closed.assert_awaited_once()
+
+
+async def test_search_card_without_title_uses_link_text_or_is_skipped(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = """
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=A1">링크 이름</a></div>
+        </div>
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=B2"> </a></div>
+        </div>
+        <div class="section--itemcard">
+          <div class="area--itemcard_title"><a href="//x/?itemno=C3"></a></div>
+          <span class="text--title">카드 이름</span>
+        </div>
+    """
+
+    products = await collector.search_products("텀블러")
+
+    assert [(p.product_id, p.name) for p in products] == [("A1", "링크 이름"), ("C3", "카드 이름")]
