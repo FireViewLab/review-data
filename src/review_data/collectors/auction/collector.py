@@ -139,6 +139,20 @@ def _is_blocked_page(html: str) -> bool:
     return any(is_block_notice(heading) for heading in soup.select("h1, h2"))
 
 
+async def _open_page(page: Page, url: str, selector: str, platform: str) -> None:
+    """페이지를 열고 차단·HTTP 오류를 가른 뒤 정상 페이지의 콘텐츠를 기다린다."""
+    try:
+        response = await page.goto(url, wait_until="domcontentloaded")
+    except PlaywrightTimeoutError as exc:
+        raise ParseError(f"{platform}: 페이지 응답 시간을 초과했습니다.") from exc
+    except PlaywrightError as exc:
+        # 연결 끊김 같은 브라우저 요청 오류. G마켓과 같게 단계 실패로 남긴다.
+        # Playwright 문구 뒤에는 호출 기록이 여러 줄 붙어 첫 줄만 쓴다.
+        reason = next(iter(str(exc).splitlines()), "") or type(exc).__name__
+        raise ParseError(f"{platform}: 페이지를 열지 못했습니다 ({reason}).") from exc
+    await _wait_for_real_page(page, selector, platform, response)
+
+
 async def _wait_for_real_page(
     page: Page, selector: str, platform: str, response: Response | None = None
 ) -> None:
@@ -167,10 +181,12 @@ class AuctionCollector(BrowserCollector):
 
     async def search_products(self, keyword: str, limit: int = 20) -> list[Product]:
         async with self.page() as page:
-            response = await page.goto(
-                f"{SEARCH_URL}?keyword={quote(keyword)}", wait_until="domcontentloaded"
+            await _open_page(
+                page,
+                f"{SEARCH_URL}?keyword={quote(keyword)}",
+                "div.section--itemcard",
+                self.platform,
             )
-            await _wait_for_real_page(page, "div.section--itemcard", self.platform, response)
             content = await page.content()
 
         soup = BeautifulSoup(content, "lxml")
@@ -188,6 +204,10 @@ class AuctionCollector(BrowserCollector):
             product_id = match.group(1)
 
             name_el = card.select_one(".text--title")
+            name = (name_el or link).get_text(strip=True)
+            if not name:
+                # 상품명 없는 카드 하나로 검색 전체가 모델 검증 오류로 끝나지 않게 건너뛴다.
+                continue
             thumb_el = card.select_one("img.image--itemcard")
             price_el = card.select_one(".text__price-seller")
             seller_el = card.select_one(".section--itemcard_info_shop .text")
@@ -198,7 +218,7 @@ class AuctionCollector(BrowserCollector):
                 Product(
                     platform=self.platform,
                     product_id=product_id,
-                    name=name_el.get_text(strip=True) if name_el else "",
+                    name=name,
                     url=link["href"],
                     brand=_brand_text(card),
                     seller=seller_el.get_text(strip=True) if seller_el else None,
@@ -215,13 +235,15 @@ class AuctionCollector(BrowserCollector):
     async def get_product(self, product_id: str) -> Product:
         url = f"{DETAIL_URL}?itemno={product_id}"
         async with self.page() as page:
-            response = await page.goto(url, wait_until="domcontentloaded")
-            await _wait_for_real_page(page, "h1.itemtit", self.platform, response)
+            await _open_page(page, url, "h1.itemtit", self.platform)
             content = await page.content()
 
         soup = BeautifulSoup(content, "lxml")
 
         name_el = soup.select_one("h1.itemtit")
+        name = name_el.get_text(strip=True) if name_el else ""
+        if not name:
+            raise ParseError(f"{self.platform}: 상품 페이지에서 상품명을 찾지 못했습니다.")
         price_el = soup.select_one(".price_real")
         seller_el = soup.select_one("a.link__seller")
         thumb_el = soup.select_one(".box__viewer-container img")
@@ -234,7 +256,7 @@ class AuctionCollector(BrowserCollector):
         return Product(
             platform=self.platform,
             product_id=product_id,
-            name=name_el.get_text(strip=True) if name_el else "",
+            name=name,
             url=url,
             brand=_brand_text(soup),
             seller=seller_el.get_text(strip=True) if seller_el else None,
@@ -258,10 +280,7 @@ class AuctionCollector(BrowserCollector):
         self.reviews_complete = False
 
         async with self.page() as page:
-            response = await page.goto(
-                f"{DETAIL_URL}?itemno={product_id}", wait_until="domcontentloaded"
-            )
-            await _wait_for_real_page(page, "h1.itemtit", self.platform, response)
+            await _open_page(page, f"{DETAIL_URL}?itemno={product_id}", "h1.itemtit", self.platform)
 
             for page_index in range(1, max_pages + 1):
                 if len(reviews) >= limit:
@@ -290,7 +309,10 @@ class AuctionCollector(BrowserCollector):
                         raise ParseError(
                             f"{self.platform}: 리뷰 API 응답 형식이 예상과 다릅니다."
                         ) from exc
-                    raise
+                    # 표시 없는 브라우저 오류(페이지 닫힘, 연결 끊김 등)도 단계 실패로 남긴다.
+                    raise ParseError(
+                        f"{self.platform}: 리뷰 API 요청을 완료하지 못했습니다."
+                    ) from exc
                 if not isinstance(raw_html, str):
                     raise ParseError(f"{self.platform}: 리뷰 API 응답 형식이 예상과 다릅니다.")
                 row_ids = _review_row_ids(raw_html)
