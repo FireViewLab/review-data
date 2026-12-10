@@ -176,3 +176,75 @@ async def test_search_without_cards_or_notice_is_format_change(cards, message):
         await _collector(page).search_products("텀블러")
 
     assert failure_kind(caught.value) == "parse"
+
+
+def _ld(data: str) -> str:
+    return f'<script type="application/ld+json">{data}</script>'
+
+
+async def test_get_product_reads_graph_offers_list_and_image_object():
+    html = (
+        "<html><head>"
+        + _ld("{깨진 JSON")
+        + _ld(
+            '[{"@type": "BreadcrumbList"}, "문자열", {"@graph": [{"@type": "WebPage"},'
+            ' {"@type": "Product", "name": "그래프 상품", "brand": "문자 브랜드",'
+            ' "image": {"@type": "ImageObject", "url": "//gdimg.gmarket.co.kr/9/main.jpg"},'
+            ' "offers": ["무시", {"@type": "Offer", "price": "15,000"}],'
+            ' "aggregateRating": "없음"}]}]'
+        )
+        + "</head><body><h1>제목</h1></body></html>"
+    )
+    page = _page(html, html)
+
+    product = await _collector(page).get_product("9")
+
+    assert page.goto.await_args.args[0] == "https://item.gmarket.co.kr/Item?goodsCode=9"
+    assert product.name == "그래프 상품"
+    assert product.brand == "문자 브랜드"
+    assert product.thumbnail_url == "https://gdimg.gmarket.co.kr/9/main.jpg"
+    assert product.price == 15000
+    assert product.review_count is None
+    assert product.rating is None
+
+
+def test_product_page_without_json_ld_uses_html():
+    html = """
+    <html><head>
+      <meta property="og:image" content="//gdimg.gmarket.co.kr/10/og.jpg" />
+    </head><body>
+      <h1 class="itemtit">HTML 상품</h1>
+      <span class="price_real">9,900원</span>
+      <span class="text__brand">HTML 브랜드</span>
+      <a class="link__seller">HTML 판매자</a>
+      <div class="location-navi"><a class="on">생활</a><a class="on">주방</a><a>기타</a></div>
+    </body></html>
+    """
+
+    product = GmarketCollector()._parse_product_page("10", html)
+
+    assert product.name == "HTML 상품"
+    assert product.thumbnail_url == "https://gdimg.gmarket.co.kr/10/og.jpg"
+    assert product.price == 9900
+    assert product.brand == "HTML 브랜드"
+    assert product.seller == "HTML 판매자"
+    assert product.category == "생활 > 주방"
+    assert product.review_count is None
+
+
+def test_product_page_uses_og_title_when_heading_is_missing():
+    html = '<html><head><meta property="og:title" content=" OG 상품 " /></head></html>'
+
+    product = GmarketCollector()._parse_product_page("11", html)
+
+    assert product.name == "OG 상품"
+    assert product.thumbnail_url is None
+    assert product.price is None
+    assert product.category is None
+
+
+def test_product_page_without_name_is_format_change():
+    with pytest.raises(ParseError, match="상품명을 찾지 못했습니다") as caught:
+        GmarketCollector()._parse_product_page("12", "<html><body><p>빈 페이지</p></body></html>")
+
+    assert failure_kind(caught.value) == "parse"
