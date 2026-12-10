@@ -257,3 +257,54 @@ async def test_invalid_review_payload_does_not_become_empty_success(collector_pa
     page.evaluate.return_value = None
     with pytest.raises(ParseError, match="응답 형식"):
         await collector.get_reviews("123")
+
+
+@pytest.mark.parametrize("method", ["search_products", "get_product", "get_reviews"])
+async def test_page_timeout_is_reported_as_timeout(collector_page, method):
+    from review_data.core.collection_failure import failure_kind
+
+    collector, page, closed = collector_page
+    timeout = PlaywrightTimeoutError("Timeout 30000ms exceeded.")
+    page.goto.side_effect = timeout
+
+    with pytest.raises(ParseError, match="응답 시간을 초과") as caught:
+        await getattr(collector, method)("123")
+
+    assert caught.value.__cause__ is timeout
+    assert failure_kind(caught.value) == "timeout"
+    page.wait_for_selector.assert_not_awaited()
+    page.evaluate.assert_not_awaited()
+    closed.assert_awaited_once()
+
+
+@pytest.mark.parametrize("method", ["search_products", "get_product", "get_reviews"])
+async def test_page_connection_error_is_stage_failure_with_first_line_only(collector_page, method):
+    from review_data.core.collection_failure import failure_kind
+
+    collector, page, closed = collector_page
+    page.goto.side_effect = PlaywrightError(
+        "net::ERR_CONNECTION_RESET at https://www.auction.co.kr/\nCall log:\n  - navigating"
+    )
+
+    with pytest.raises(ParseError) as caught:
+        await getattr(collector, method)("123")
+
+    message = str(caught.value)
+    assert "페이지를 열지 못했습니다 (net::ERR_CONNECTION_RESET" in message
+    assert "Call log" not in message
+    assert failure_kind(caught.value) == "network"
+    page.wait_for_selector.assert_not_awaited()
+    closed.assert_awaited_once()
+
+
+async def test_unmarked_review_request_error_is_stage_failure(collector_page):
+    collector, page, closed = collector_page
+    error = PlaywrightError("Target page, context or browser has been closed")
+    page.evaluate.side_effect = error
+
+    with pytest.raises(ParseError, match="리뷰 API 요청을 완료하지 못했습니다") as caught:
+        await collector.get_reviews("123")
+
+    assert caught.value.__cause__ is error
+    assert collector.reviews_complete is False
+    closed.assert_awaited_once()
