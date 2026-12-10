@@ -268,3 +268,80 @@ async def test_search_http_error_is_raised():
 
     with pytest.raises(httpx.HTTPStatusError):
         await _search_with(handler)
+
+
+# --- 상품 상세 ---------------------------------------------------------------
+
+DETAIL_HTML = """<html><head>
+<meta property="og:title" content="메디힐 에센셜 마스크팩 | 올리브영">
+<meta property="og:image" content="https://image.oliveyoung.co.kr/a.jpg">
+</head><body><script>
+self.__next_f.push([1,"{\\"onlineBrandName\\":\\"메디힐\\",\\"finalPrice\\":10000,\\"middleCategoryName\\":\\"마스크팩\\"}"])
+</script></body></html>"""
+
+
+async def _product_with(handler, product_id: str = "A000000223414"):
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        return await collector.get_product(product_id)
+    finally:
+        await collector._client.aclose()
+
+
+async def test_get_product_reads_og_tags_and_embedded_json():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text=DETAIL_HTML)
+
+    product = await _product_with(handler)
+
+    assert requests[0].url.params["goodsNo"] == "A000000223414"
+    assert product.name == "메디힐 에센셜 마스크팩"
+    assert product.thumbnail_url == "https://image.oliveyoung.co.kr/a.jpg"
+    assert product.brand == "메디힐"
+    assert product.price == 10000
+    assert product.category == "마스크팩"
+    assert product.url.endswith("goodsNo=A000000223414")
+
+
+async def test_get_product_reads_unescaped_json():
+    html = (
+        '<meta property="og:title" content="이름">'
+        '<script>{"onlineBrandName":"브랜드","finalPrice":3000}</script>'
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html)
+
+    product = await _product_with(handler)
+    assert product.name == "이름"
+    assert product.brand == "브랜드"
+    assert product.price == 3000
+    assert product.category is None
+    assert product.thumbnail_url is None
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<html><body>점검 중</body></html>",
+        '<meta property="og:title" content=" | 올리브영">',
+    ],
+)
+async def test_get_product_without_name_is_parse_error(html):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=html)
+
+    with pytest.raises(ParseError):
+        await _product_with(handler)
+
+
+async def test_get_product_http_error_is_raised():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _product_with(handler)
