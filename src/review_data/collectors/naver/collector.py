@@ -18,10 +18,11 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Response
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
-from review_data.core.browser import BrowserCollector
+from review_data.core.browser import BrowserCollector, playwright_error_reason
 from review_data.core.exceptions import AccessBlockedError, NotSupportedError, ParseError
 from review_data.core.models import Product, Review
 from review_data.core.raw_payload import sanitize
@@ -370,6 +371,11 @@ class NaverCollector(BrowserCollector):
             response = await page.goto(url, wait_until="domcontentloaded")
         except PlaywrightTimeoutError as exc:
             raise ParseError(f"[naver] 페이지 로딩 시간이 초과됐습니다: {url}") from exc
+        except PlaywrightError as exc:
+            # 연결 끊김 같은 브라우저 요청 오류. G마켓·옥션과 같게 어느 단계인지 남긴다.
+            raise ParseError(
+                f"[naver] 페이지를 열지 못했습니다 ({playwright_error_reason(exc)}): {url}"
+            ) from exc
 
         status = response.status if response is not None else None
         if is_blocked(status, await page.content(), page.url):
