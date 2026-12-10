@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from review_data.collectors.ably import collector as ably
@@ -68,6 +69,7 @@ class FakePage:
         status: int | None = 200,
         title: str = "에이블리",
         goto_timeout: bool = False,
+        goto_error: Exception | None = None,
     ) -> None:
         self.api = api or {}
         self.json_ld = [
@@ -77,6 +79,7 @@ class FakePage:
         self.status = status
         self._title = title
         self.goto_timeout = goto_timeout
+        self.goto_error = goto_error
         self.handlers = []
 
     def on(self, event: str, handler) -> None:
@@ -86,6 +89,8 @@ class FakePage:
     async def goto(self, url: str, wait_until: str):
         if self.goto_timeout:
             raise PlaywrightTimeoutError("timeout")
+        if self.goto_error is not None:
+            raise self.goto_error
         # 다른 경로의 응답은 무시되어야 한다.
         for handler in self.handlers:
             handler(FakeResponse("https://api.a-bly.com/api/v2/other/"))
@@ -285,3 +290,21 @@ async def test_product_reads_price_from_offer_list():
     product = await _get_product(page)
 
     assert product.price == 31900
+
+CONNECTION_RESET = (
+    "Page.goto: net::ERR_CONNECTION_RESET at {url}\n"
+    "Call log:\n"
+    "  - navigating to \"{url}\", waiting until \"domcontentloaded\""
+)
+
+
+async def test_product_page_browser_error_is_parse_error_without_call_log():
+    error = PlaywrightError(CONNECTION_RESET.format(url="https://m.a-bly.com/goods/123"))
+
+    with pytest.raises(ParseError, match="페이지를 열지 못했습니다") as caught:
+        await _get_product(FakePage(goto_error=error))
+
+    message = str(caught.value)
+    assert "net::ERR_CONNECTION_RESET" in message
+    assert "\n" not in message
+    assert caught.value.__cause__ is error

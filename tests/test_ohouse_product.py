@@ -1,6 +1,7 @@
 """오늘의집 상품 상세(__NEXT_DATA__) 읽기와 페이지 접근 오류."""
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from review_data.core.exceptions import ParseError
 from tests.ohouse_helpers import FakePage, make_collector, next_data, product_query
@@ -128,3 +129,22 @@ async def test_page_without_response_is_read_normally():
     product = await _get_product(page)
 
     assert product.product_id == "777"
+
+CONNECTION_RESET = (
+    "Page.goto: net::ERR_CONNECTION_RESET at {url}\n"
+    "Call log:\n"
+    "  - navigating to \"{url}\", waiting until \"domcontentloaded\""
+)
+
+
+async def test_page_browser_error_is_parse_error_without_call_log():
+    error = PlaywrightError(CONNECTION_RESET.format(url="https://ohou.se/productions/777"))
+    page = FakePage(next_data=next_data([product_query(PRODUCTION)]), goto_error=error)
+
+    with pytest.raises(ParseError, match="페이지를 열지 못했습니다") as caught:
+        await _get_product(page)
+
+    message = str(caught.value)
+    assert "net::ERR_CONNECTION_RESET" in message
+    assert "\n" not in message
+    assert caught.value.__cause__ is error
