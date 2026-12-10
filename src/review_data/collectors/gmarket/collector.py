@@ -148,6 +148,11 @@ class GmarketCollector(BrowserCollector):
             response = await page.goto(url, wait_until="domcontentloaded")
         except PlaywrightTimeoutError as exc:
             raise ParseError(f"{self.platform}: 페이지 응답 시간을 초과했습니다.") from exc
+        except PlaywrightError as exc:
+            # 연결 끊김 같은 브라우저 요청 오류. 상품평 요청과 같게 단계 실패로 남긴다.
+            # Playwright 문구 뒤에는 호출 기록이 여러 줄 붙어 첫 줄만 쓴다.
+            reason = next(iter(str(exc).splitlines()), "") or type(exc).__name__
+            raise ParseError(f"{self.platform}: 페이지를 열지 못했습니다 ({reason}).") from exc
 
         html = await page.content()
         self._raise_if_blocked(response, html)
