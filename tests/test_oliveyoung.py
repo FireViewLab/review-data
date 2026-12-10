@@ -1,5 +1,6 @@
 """올리브영 collector 단위 테스트 (네트워크 없이 파싱/변환 로직만 검증)."""
 
+import json
 from datetime import datetime
 
 import httpx
@@ -9,6 +10,7 @@ from review_data.collectors.oliveyoung.collector import (
     OliveyoungCollector,
     _parse_date,
 )
+from review_data.core.exceptions import ParseError
 
 SEARCH_ITEM = {
     "goodsNumber": "A000000223414",
@@ -160,3 +162,109 @@ async def test_reviews_complete_for_product_without_reviews():
 async def test_reviews_incomplete_when_stopped_early(pages, limit):
     collector = await _collect_with_pages(pages, limit=limit)
     assert collector.reviews_complete is False
+
+
+# --- 검색 흐름 ---------------------------------------------------------------
+
+
+async def _search_with(handler, keyword: str = "마스크팩", limit: int = 20) -> list:
+    collector = _collector()
+    collector._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    try:
+        return await collector.search_products(keyword, limit=limit)
+    finally:
+        await collector._client.aclose()
+
+
+def _search_response(goods: list) -> dict:
+    return {"data": {"oliveGoods": {"data": goods}}}
+
+
+async def test_search_sends_query_and_parses_goods():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json=_search_response([SEARCH_ITEM]))
+
+    products = await _search_with(handler, keyword="마스크팩", limit=5)
+
+    assert [p.product_id for p in products] == ["A000000223414"]
+    sent = json.loads(requests[0].content)
+    assert sent["query"] == "마스크팩"
+    assert sent["from"] == 0
+    # 한 번에 받는 최소 개수는 20이다.
+    assert sent["size"] == 20
+    assert requests[0].method == "POST"
+
+
+async def test_search_requests_limit_when_larger_than_default():
+    sizes: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sizes.append(json.loads(request.content)["size"])
+        return httpx.Response(200, json=_search_response([]))
+
+    assert await _search_with(handler, limit=50) == []
+    assert sizes == [50]
+
+
+async def test_search_skips_incomplete_items_and_stops_at_limit():
+    goods = [
+        {"goodsName": "번호 없음"},
+        "문자열 항목",
+        {**SEARCH_ITEM, "goodsNumber": "A1"},
+        {**SEARCH_ITEM, "goodsNumber": "A2"},
+        {**SEARCH_ITEM, "goodsNumber": "A3"},
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_search_response(goods))
+
+    products = await _search_with(handler, limit=2)
+    assert [p.product_id for p in products] == ["A1", "A2"]
+
+
+async def test_search_item_without_optional_fields():
+    item = {
+        "goodsNumber": "A1",
+        "goodsName": "이름",
+        "minimumPriceToPay": 5000,
+        "displayCategoryName": "스킨케어",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_search_response([item]))
+
+    [product] = await _search_with(handler)
+    assert product.price == 5000
+    assert product.category == "스킨케어"
+    assert product.brand is None
+    assert product.thumbnail_url is None
+    assert product.rating is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"<html>blocked</html>",
+        b"[]",
+        b'{"data": null}',
+        b'{"data": {"oliveGoods": null}}',
+        b'{"data": {"oliveGoods": {"data": {}}}}',
+    ],
+)
+async def test_search_unexpected_response_is_parse_error(body):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body)
+
+    with pytest.raises(ParseError):
+        await _search_with(handler)
+
+
+async def test_search_http_error_is_raised():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _search_with(handler)
