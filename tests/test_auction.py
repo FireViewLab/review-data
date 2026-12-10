@@ -338,3 +338,78 @@ async def test_search_card_without_title_uses_link_text_or_is_skipped(collector_
     products = await collector.search_products("텀블러")
 
     assert [(p.product_id, p.name) for p in products] == [("A1", "링크 이름"), ("C3", "카드 이름")]
+
+
+def _card(href: str | None, body: str = "") -> str:
+    link = f'<a href="{href}">상품</a>' if href is not None else ""
+    return (
+        f'<div class="section--itemcard"><div class="area--itemcard_title">{link}</div>{body}</div>'
+    )
+
+
+async def test_search_card_fields_are_read(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = _card(
+        "https://itempage3.auction.co.kr/DetailView.aspx?itemno=E123abc",
+        """
+        <span class="text--title">스텐 텀블러 500ml</span>
+        <span class="text__brand"><span class="text">브랜드A</span>공식</span>
+        <img class="image--itemcard" src="//image.auction.co.kr/a.jpg">
+        <strong class="text__price-seller">12,900원</strong>
+        <div class="section--itemcard_info_shop"><span class="text">판매점</span></div>
+        <ul class="list--score"><li class="awards"><span class="for-a11y">평점 4.5</span></li></ul>
+        <span class="reviewcnt"><span class="text--reviewcnt">(1,234)</span></span>
+        """,
+    )
+
+    [product] = await collector.search_products("텀블러")
+
+    assert product.product_id == "E123abc"
+    assert product.name == "스텐 텀블러 500ml"
+    assert product.brand == "브랜드A"
+    assert product.seller == "판매점"
+    assert product.price == 12900
+    assert product.thumbnail_url == "https://image.auction.co.kr/a.jpg"
+    assert product.rating == 4.5
+    assert product.review_count == 1234
+
+
+async def test_search_card_without_optional_fields_keeps_empty_values(collector_page):
+    collector, page, _ = collector_page
+    page.content.return_value = _card(
+        "//x/?itemno=A1",
+        """
+        <span class="text--title">텀블러</span>
+        <span class="text__brand"> </span>
+        <ul class="list--score"><li class="awards"><span class="for-a11y">평점 없음</span></li></ul>
+        <span class="reviewcnt"><span class="text--reviewcnt">()</span></span>
+        """,
+    )
+
+    [product] = await collector.search_products("텀블러")
+
+    assert product.brand is None
+    assert product.seller is None
+    assert product.price is None
+    assert product.thumbnail_url is None
+    assert product.rating is None
+    assert product.review_count is None
+
+
+async def test_search_skips_cards_without_item_link_and_stops_at_limit(collector_page):
+    collector, page, _ = collector_page
+    named = '<span class="text--title">이름</span>'
+    page.content.return_value = "".join(
+        [
+            _card(None, named),
+            _card("//x/?itemname=abc", named),
+            _card("//x/?itemno=-", named),
+            _card("//x/?itemno=A1", named),
+            _card("//x/?itemno=A2", named),
+            _card("//x/?itemno=A3", named),
+        ]
+    )
+
+    products = await collector.search_products("텀블러", limit=2)
+
+    assert [p.product_id for p in products] == ["A1", "A2"]
