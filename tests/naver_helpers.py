@@ -86,6 +86,7 @@ class FakePage:
         on_scroll: list[FakeResponse] | None = None,
         review_tab: bool = True,
         goto_timeout: bool = False,
+        goto_error: Exception | None = None,
     ) -> None:
         self.status = status
         self.html = html
@@ -95,6 +96,7 @@ class FakePage:
         self.on_scroll = on_scroll or []
         self.review_tab = review_tab
         self.goto_timeout = goto_timeout
+        self.goto_error = goto_error
         self.handlers: list[Any] = []
         self.visited: list[str] = []
         self.tab_clicks = 0
@@ -114,6 +116,8 @@ class FakePage:
         self.visited.append(url)
         if self.goto_timeout:
             raise PlaywrightTimeoutError("goto timeout")
+        if self.goto_error is not None:
+            raise self.goto_error
         await self.emit(self.on_open)
         if self.status is None:
             return None

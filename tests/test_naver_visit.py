@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from review_data.core.exceptions import AccessBlockedError, ParseError
 from tests.naver_helpers import (
@@ -228,3 +229,23 @@ async def test_failed_visit_is_not_reused(monkeypatch):
     product = await collector.get_product(PRODUCT_ID)
 
     assert product.product_id == PRODUCT_ID
+
+CONNECTION_RESET = (
+    "Page.goto: net::ERR_CONNECTION_RESET at {url}\n"
+    "Call log:\n"
+    "  - navigating to \"{url}\", waiting until \"domcontentloaded\""
+)
+
+
+async def test_page_open_browser_error_is_parse_error_without_call_log(monkeypatch):
+    error = PlaywrightError(CONNECTION_RESET.format(url="https://brand.naver.com/zinus"))
+    collector = collector_with_pages(monkeypatch, FakePage(goto_error=error))
+
+    with pytest.raises(ParseError, match="페이지를 열지 못했습니다") as caught:
+        await collector.get_product(PRODUCT_ID)
+
+    message = str(caught.value)
+    assert "net::ERR_CONNECTION_RESET" in message
+    assert "\n" not in message
+    assert "Call log" not in message
+    assert caught.value.__cause__ is error
